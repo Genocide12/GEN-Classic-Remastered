@@ -1,0 +1,15 @@
+name: Bug / Parity mismatch
+description: Ошибка или отличие от эталона
+body:
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Шаги воспроизведения и версия
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Ожидаемое и фактическое поведение
+    validations:
+      required: true

@@ -1,0 +1,17 @@
+name: Feature / Research
+description: Функция или исследование
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: Цель и критерии приёмки
+    validations:
+      required: true
+  - type: textarea
+    id: source
+    attributes:
+      label: Источник, версия карты, ограничения
+  - type: textarea
+    id: tests
+    attributes:
+      label: Тесты и проверка

@@ -1,0 +1,13 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {createWorld,command,advance,TICK_HZ} from '../src/simulation.mjs';
+const setup = () => createWorld([{id:'a',team:1,x:0,y:0},{id:'b',team:2,x:30,y:0}]);
+test('movement uses fixed simulation time',()=>{const w=setup(); assert.equal(command(w,'a',{type:'move',x:90,y:0}),true); advance(w,TICK_HZ); assert.equal(w.units[0].x,90);});
+test('movement does not overshoot target',()=>{const w=setup(); command(w,'a',{type:'move',x:4,y:0}); advance(w,10); assert.equal(w.units[0].x,4); assert.equal(w.units[0].order,null);});
+test('stop clears movement',()=>{const w=setup();command(w,'a',{type:'move',x:90,y:0}); advance(w,1);command(w,'a',{type:'stop'});advance(w,20);assert.equal(w.units[0].x,3);});
+test('attack cooldown',()=>{const w=setup();command(w,'a',{type:'attack',target:'b'});advance(w,30);assert.equal(w.units[1].hp,90);advance(w,1);assert.equal(w.units[1].hp,80);});
+test('attack approaches distant target',()=>{const w=setup(); w.units[1].x=100;command(w,'a',{type:'attack',target:'b'});advance(w,20);assert.equal(w.units[0].x,60);assert.equal(w.units[1].hp,100);advance(w,1);assert.equal(w.units[1].hp,90);});
+test('invalid and self-target orders rejected',()=>{const w=setup();assert.equal(command(w,'a',{type:'attack',target:'a'}),false);assert.equal(command(w,'a',{type:'move',x:NaN,y:0}),false);assert.equal(command(w,'unknown',{type:'stop'}),false);});
+test('defeated unit cannot issue commands',()=>{const w=setup();w.units[1].hp=0;assert.equal(command(w,'b',{type:'move',x:0,y:0}),false);});
+test('same initial conditions and orders produce same state',()=>{const a=setup(),b=setup();for(const w of [a,b]){command(w,'a',{type:'attack',target:'b'});advance(w,120);}assert.deepEqual(a,b);});
+test('invalid tick counts rejected',()=>{assert.throws(()=>advance(setup(),-1),RangeError);});
