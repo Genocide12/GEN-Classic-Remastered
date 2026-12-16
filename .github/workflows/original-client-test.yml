@@ -1,0 +1,190 @@
+name: Original client asset and DotA compatibility test
+on:
+  push:
+    branches: [feat/warsmash-integration]
+    paths: ['.github/workflows/original-client-test.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - name: Fetch supplied public client mirror via documented pCloud API
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/wc3-data/Maps/Download" "$GITHUB_WORKSPACE/evidence"
+          python3 - <<'PY'
+          import urllib.request as u, urllib.parse as p, json, os, pathlib, hashlib, zipfile, shutil
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])
+          stage=root/'wc3-data'
+          # Public download mirror supplied for client compatibility testing.
+          code='XZx2E07ZTap05f0apvF99TWMeE4bkuiuChYxQYJrkMbxNHiaODSX'
+          api='https://eapi.pcloud.com/'
+          def get_json(method, **params):
+              with u.urlopen(api+method+'?'+p.urlencode(params),timeout=30) as r:
+                  d=json.load(r)
+              if d.get('result')!=0: raise RuntimeError(method+' API result '+str(d.get('result')))
+              return d
+          def download(url, out, max_bytes):
+              h=hashlib.sha256(); n=0
+              try:
+                  with u.urlopen(url,timeout=45) as r, out.open('wb') as f:
+                      print('HTTP',r.status,'content-type',r.headers.get('Content-Type'),flush=True)
+                      while True:
+                          b=r.read(1024*1024)
+                          if not b: break
+                          n+=len(b)
+                          if n>max_bytes: raise RuntimeError('Download size limit')
+                          f.write(b); h.update(b)
+                  if n==0: raise RuntimeError('Empty download')
+                  print('Downloaded',n,'bytes; SHA256',h.hexdigest(),flush=True)
+                  return h.hexdigest()
+              except Exception:
+                  out.unlink(missing_ok=True)
+                  raise
+          data=get_json('showpublink',code=code)['metadata']
+          print('Public mirror:',data.get('name'),'folder:',data.get('isfolder'),'size:',data.get('size'),flush=True)
+          def flatten(m):
+              if m.get('isfolder'):
+                  for c in m.get('contents',[]): yield from flatten(c)
+              else: yield m
+          files=list(flatten(data))
+          candidates=[f for f in files if pathlib.Path(f.get('name','')).suffix.lower()=='.zip']
+          direct=[f for f in files if pathlib.Path(f.get('name','')).suffix.lower() in ('.mpq','.w3m','.w3x')]
+          if not candidates and not direct: raise RuntimeError('No ZIP or directly usable Warcraft files in public mirror')
+          def url_for(m):
+              params={'code':code}
+              if data.get('isfolder'): params['fileid']=m['fileid']
+              link=get_json('getpublinkdownload',**params)
+              return 'https://'+link['hosts'][0]+link['path']
+          cap=3*1024**3
+          if candidates:
+              m=max(candidates,key=lambda f:f.get('size',0))
+              archive=root/'client.zip'
+              if m.get('size',0)>cap: raise RuntimeError('Archive size limit')
+              download(url_for(m),archive,cap)
+              with zipfile.ZipFile(archive) as z:
+                  allowed=[i for i in z.infolist() if not i.is_dir() and pathlib.PurePosixPath(i.filename.replace(chr(92),'/')).suffix.lower() in ('.mpq','.w3x','.w3m')]
+                  if sum(i.file_size for i in allowed)>5*1024**3: raise RuntimeError('Unpacked asset size limit')
+                  for i in allowed:
+                      name=pathlib.PurePosixPath(i.filename.replace(chr(92),'/')).name
+                      if name in ('','.','..'): continue
+                      dest=stage/name if name.lower().endswith('.mpq') else stage/'Maps'/'Download'/name
+                      if dest.exists(): continue
+                      with z.open(i) as src,dest.open('wb') as dst: shutil.copyfileobj(src,dst,1024**2)
+              archive.unlink()
+          else:
+              if sum(f.get('size',0) for f in direct)>5*1024**3: raise RuntimeError('Asset size limit')
+              for f in direct:
+                  name=pathlib.PurePosixPath(f['name']).name
+                  if name in ('','.','..'): continue
+                  dest=stage/name if name.lower().endswith('.mpq') else stage/'Maps'/'Download'/name
+                  if not dest.exists(): download(url_for(f),dest,cap)
+          mpqs=[x for x in stage.iterdir() if x.suffix.lower()=='.mpq']
+          maps=list((stage/'Maps'/'Download').glob('*'))
+          for f in mpqs: print('MPQ',f.name,f.stat().st_size,flush=True)
+          for f in maps: print('Map',f.name,f.stat().st_size,flush=True)
+          if not any(f.name.lower()=='war3.mpq' for f in mpqs): raise RuntimeError('Original war3.mpq not found')
+          if not any(f.name.lower()=='war3x.mpq' for f in mpqs): raise RuntimeError('Original war3x.mpq not found')
+          print('Original base and expansion MPQ archives present',flush=True)
+          PY
+      - name: Check official iCCup map page and stage original 500 if available
+        run: |
+          python3 - <<'PY'
+          import urllib.request as u, urllib.parse as p, html.parser, pathlib, os, hashlib
+          stage=pathlib.Path(os.environ['RUNNER_TEMP'])/'wc3-data'/'Maps'/'Download'
+          pages=['https://iccup.com/changelog/ICCup_DotA_500/72.html','https://iccup.com/files.html']
+          class Links(html.parser.HTMLParser):
+              def __init__(self): super().__init__(); self.urls=[]
+              def handle_starttag(self,tag,attrs):
+                  if tag=='a':
+                      h=dict(attrs).get('href','')
+                      if '500' in h.lower() and ('download' in h.lower() or '.w3x' in h.lower()): self.urls.append(h)
+          for page in pages:
+              try:
+                  with u.urlopen(page,timeout=20) as r:
+                      a=Links();a.feed(r.read(2*1024**2).decode('utf-8','replace'))
+                  for href in a.urls[:5]:
+                      url=p.urljoin(page,href)
+                      if p.urlparse(url).scheme!='https' or not (p.urlparse(url).hostname or '').endswith('iccup.com'): continue
+                      try:
+                          with u.urlopen(url,timeout=25) as r: b=r.read(80*1024**2+1)
+                          if len(b)>80*1024**2 or not (b[:4] in (b'HM3W',b'MPQ\x1a',b'MPQ\x1b')): continue
+                          f=stage/'ICCup_DotA_500.w3x';f.write_bytes(b)
+                          print('Official map downloaded',len(b),hashlib.sha256(b).hexdigest(),flush=True)
+                          break
+                      except Exception as e: print('Map request failed',type(e).__name__,flush=True)
+              except Exception as e: print('Official page failed',type(e).__name__,str(e),flush=True)
+          matches=[f for f in stage.iterdir() if 'dota' in f.name.lower() and '500' in f.name and f.suffix.lower()=='.w3x']
+          if not matches: raise RuntimeError('No iCCup DotA 500 map available; stop rather than substitute another map')
+          for f in matches: print('Candidate map',f.name,f.stat().st_size,hashlib.sha256(f.read_bytes()).hexdigest(),flush=True)
+          print('If sourced from the client pack, candidate map authenticity still needs official hash verification.')
+          PY
+      - name: Fetch exact verified upstream and compile
+        run: |
+          git init warsmash
+          cd warsmash
+          git remote add origin https://github.com/ErikSom/WarsmashModEngine.git
+          git fetch --depth 1 origin d69e772b4dede6fd3569f9949a3180cdfea4635b
+          git checkout --detach FETCH_HEAD
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          chmod +x gradlew
+          ./gradlew --no-daemon :html:buildWeb
+      - name: Test asset import and actual engine menu boot
+        run: |
+          mkdir -p "$RUNNER_TEMP/capture"
+          cd "$RUNNER_TEMP/capture"
+          npm install --no-audit --no-fund --save-exact playwright@1.56.1
+          export CHROME_BIN="$(command -v google-chrome || command -v chromium || true)"
+          if [ -z "$CHROME_BIN" ]; then npx playwright install --with-deps chromium; fi
+          python3 -m http.server 8765 --bind 127.0.0.1 --directory "$GITHUB_WORKSPACE/warsmash/html/build/dist/webapp" >server.log 2>&1 &
+          cat > capture.cjs <<'JS'
+          const {chromium}=require('playwright');
+          const path=require('node:path');
+          const fs=require('node:fs');
+          (async()=>{
+            const browser=await chromium.launch({headless:true,...(process.env.CHROME_BIN?{executablePath:process.env.CHROME_BIN}:{}),args:['--no-sandbox','--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader']});
+            const page=await browser.newPage({viewport:{width:1440,height:900},deviceScaleFactor:1});
+            const out=path.join(process.env.GITHUB_WORKSPACE,'evidence');
+            const logs=[];
+            page.on('console',m=>{if(/error|exception|map|screen|staged|engine/i.test(m.text())) logs.push(m.text().slice(0,2000));});
+            page.on('pageerror',e=>logs.push('PAGE ERROR '+String(e)));
+            await page.addInitScript(()=>{
+              window.__testEngineEvents=[];
+              const Native=window.Worker;
+              window.Worker=class extends Native{
+                constructor(...args){super(...args);this.addEventListener('message',e=>{
+                  if(typeof e.data==='string' && /setScreen\(WarsmashGdx(Menu|Map)Screen\)/.test(e.data)) window.__testEngineEvents.push(e.data);
+                });}
+              };
+            });
+            try{
+              await page.goto('http://127.0.0.1:8765/play/',{waitUntil:'domcontentloaded'});
+              await page.locator('#dir-input').waitFor({state:'attached'});
+              await page.locator('#dir-input').setInputFiles(path.join(process.env.RUNNER_TEMP,'wc3-data'),{timeout:180000});
+              await page.waitForFunction(()=>window.__testEngineEvents.some(e=>e.includes('WarsmashGdxMenuScreen')),null,{timeout:240000});
+              await page.waitForTimeout(3000);
+              await page.screenshot({path:path.join(out,'verified-engine-menu.png')});
+              console.log('Engine reached Warcraft menu with original imported assets; no gameplay claim yet.');
+              // The actual map must be chosen through the real menu; no synthetic map or fabricated gameplay frames.
+            }finally{
+              fs.writeFileSync(path.join(out,'engine-report.json'),JSON.stringify({events:await page.evaluate(()=>window.__testEngineEvents||[]),logs:logs.slice(-250)},null,2));
+              await browser.close();
+            }
+          })().catch(e=>{console.error(e);process.exit(1)});
+          JS
+          node capture.cjs
+      - name: Save diagnostic evidence, never game archives
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: original-client-test-evidence
+          path: evidence/
+          retention-days: 7
+          if-no-files-found: ignore
+      - name: Remove temporary game files
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/wc3-data" "$RUNNER_TEMP/client.zip"
