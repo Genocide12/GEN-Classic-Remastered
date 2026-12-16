@@ -1,0 +1,3 @@
+# Browser arena v0.0.2
+Standalone original procedural 3D assets, Babylon.js 7.54.3 via pinned public CDN (external availability required). WebGL rendering, classic camera, fixed 30 Hz local simulation, basic enemies and waves, attacks, towers, gold, respawn, four synthetic skills, HUD, minimap, quality/FXAA/shadows/zoom/fullscreen and frame cap. No original DotA data, network, exact hero abilities, terrain, items or parity. Inventory shown as a placeholder only. No pathfinding or collision yet. English HUD partial. FPS is measured at runtime, not guaranteed. Not tested on actual macOS/Windows yet.
+Build: npm test && npm run build; npm start.
