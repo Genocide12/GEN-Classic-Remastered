@@ -1,0 +1,74 @@
+name: Capture real Warsmash browser startup
+on:
+  push:
+    branches: [feat/warsmash-integration]
+    paths: ['.github/workflows/warsmash-screenshots.yml']
+permissions:
+  contents: read
+jobs:
+  screenshots:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Fetch exact successfully built upstream revision
+        run: |
+          git init warsmash
+          cd warsmash
+          git remote add origin https://github.com/ErikSom/WarsmashModEngine.git
+          git fetch --depth 1 origin d69e772b4dede6fd3569f9949a3180cdfea4635b
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = d69e772b4dede6fd3569f9949a3180cdfea4635b
+          if [ -n "$JAVA_HOME_17_X64" ]; then
+            echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+            echo "$JAVA_HOME_17_X64/bin" >> "$GITHUB_PATH"
+          fi
+      - name: Compile browser engine
+        working-directory: warsmash
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon :html:buildWeb
+          test -s html/build/dist/webapp/app.js
+      - name: Capture actual pages in Chromium
+        run: |
+          mkdir -p "$RUNNER_TEMP/capture" "$GITHUB_WORKSPACE/screenshots"
+          cd "$RUNNER_TEMP/capture"
+          npm install --no-audit --no-fund --save-exact playwright@1.56.1
+          export CHROME_BIN="$(command -v google-chrome || command -v chromium || true)"
+          if [ -z "$CHROME_BIN" ]; then
+            npx playwright install --with-deps chromium
+          fi
+          python3 -m http.server 8765 --bind 127.0.0.1 --directory "$GITHUB_WORKSPACE/warsmash/html/build/dist/webapp" >server.log 2>&1 &
+          cat > capture.cjs <<'JS'
+          const {chromium}=require('playwright');
+          const fs=require('node:fs');
+          const path=require('node:path');
+          (async()=>{
+            const browser=await chromium.launch({headless:true,...(process.env.CHROME_BIN?{executablePath:process.env.CHROME_BIN}:{}),args:['--no-sandbox','--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader']});
+            const page=await browser.newPage({viewport:{width:1440,height:900},deviceScaleFactor:1});
+            const report=[];
+            let errors=[];
+            page.on('pageerror',e=>errors.push(String(e)));
+            const root=path.join(process.env.GITHUB_WORKSPACE,'screenshots');
+            for(const [name,route] of [['01-home','/'],['02-play','/play/'],['03-assets','/assets/'],['04-multiplayer','/multiplayer/']]){
+              errors=[];
+              const res=await page.goto('http://127.0.0.1:8765'+route,{waitUntil:'domcontentloaded',timeout:45000});
+              if(!res||!res.ok()) throw Error('HTTP failure '+route);
+              await page.waitForTimeout(3000);
+              await page.screenshot({path:path.join(root,name+'.png'),fullPage:false});
+              const entry={route,status:res.status(),title:await page.title(),body:(await page.locator('body').innerText()).slice(0,2000),errors:[...errors]};
+              report.push(entry);
+              console.log(JSON.stringify(entry));
+            }
+            fs.writeFileSync(path.join(root,'report.json'),JSON.stringify(report,null,2));
+            await browser.close();
+          })().catch(e=>{console.error(e);process.exit(1)});
+          JS
+          node capture.cjs
+      - name: Upload real screenshots only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: warsmash-startup-screenshots
+          path: screenshots/
+          retention-days: 7
+          if-no-files-found: error
