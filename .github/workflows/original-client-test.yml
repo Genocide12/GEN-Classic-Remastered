@@ -239,7 +239,8 @@ jobs:
                   b=r.read(cap+1)
                   if len(b)>cap: raise ValueError('Response exceeds size limit')
                   return b
-          candidates=[('https://wc3maps.com/api/download/91','https://wc3maps.com/map/91/DotA_v6.83d'),
+          candidates=[('https://raw.githubusercontent.com/CrystalScepter/dota-archive/36fe7c132be262c418c5bb41926a499384283fd2/Allstars/6.78%20-%206.83d/DotA%20Allstars%20v6.83d.w3x',None),
+                      ('https://wc3maps.com/api/download/91','https://wc3maps.com/map/91/DotA_v6.83d'),
                       ('https://www.getdota.info/maps/DotA%20v6.83d.zip','https://www.getdota.info/')]
           page='https://www.epicwar.com/maps/254544/'
           try:
@@ -257,6 +258,7 @@ jobs:
                           if len(entries)!=1: raise ValueError('Unexpected map archive contents')
                           b=z.read(entries[0])
                   if len(b)<1024**2 or b[:4] not in (b'HM3W',b'MPQ\x1a',b'MPQ\x1b'): raise ValueError('Not a valid Warcraft map container')
+                  if hashlib.sha256(b).hexdigest()!='326d7ea8fb2bf20bd540259ebc3e80d398cf1be79fe1827691927c9008107495': raise ValueError('Different map from verified archive')
                   f=stage/'DotA_v6.83d.w3x'; f.write_bytes(b)
                   print('Classic DotA 6.83d candidate:',referer,'bytes',len(b),'SHA256',hashlib.sha256(b).hexdigest(),flush=True)
                   break
