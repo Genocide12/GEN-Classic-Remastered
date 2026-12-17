@@ -1,0 +1,25 @@
+name: Verify original DotA map source
+on:
+  push:
+    branches: [feat/warsmash-integration]
+    paths: ['.github/workflows/dota-map-source.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Fetch and verify archived original map
+        run: |
+          python3 - <<'PY'
+          import urllib.request, hashlib
+          url='https://raw.githubusercontent.com/CrystalScepter/dota-archive/36fe7c132be262c418c5bb41926a499384283fd2/Allstars/6.78%20-%206.83d/DotA%20Allstars%20v6.83d.w3x'
+          with urllib.request.urlopen(url,timeout=60) as r:
+              data=r.read(80*1024*1024+1)
+              print('HTTP',r.status,'bytes',len(data))
+          assert 1024*1024<len(data)<=80*1024*1024
+          assert data[:4] in (b'HM3W',bytes([77,80,81,26]),bytes([77,80,81,27]))
+          print('Map SHA256',hashlib.sha256(data).hexdigest())
+          print('Original Allstars 6.83d map candidate, not iCCup 500. No game execution or redistribution.')
+          PY
