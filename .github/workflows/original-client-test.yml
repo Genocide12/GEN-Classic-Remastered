@@ -224,6 +224,27 @@ jobs:
           git remote add origin https://github.com/ErikSom/WarsmashModEngine.git
           git fetch --depth 1 origin d69e772b4dede6fd3569f9949a3180cdfea4635b
           git checkout --detach FETCH_HEAD
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('core/src/com/etheller/warsmash/viewer5/handlers/w3x/ui/menu/BattleNetUI.java')
+          s=p.read_text()
+          # Classic FDF does not define later optional account management controls.
+          # Guard only these known optional fields; keep all other failures visible.
+          for field in ('battleNetChangePasswordPanel','battleNetChangeEmailPanel','battleNetPasswordRecoveryPanel','battleNetEmailBindPanel'):
+              old='this.'+field+'.setVisible(false);'
+              assert s.count(old)==1,field
+              s=s.replace(old,'if (this.'+field+' != null) { '+old+' }')
+          old='this.changeEmailButton.setEnabled(false);'
+          assert s.count(old)==1
+          s=s.replace(old,'if (this.changeEmailButton != null) { '+old+' }')
+          old='this.passwordRecoveryButton.setOnClick(new Runnable() {'
+          assert s.count(old)==1
+          start=s.index(old); end=s.index('\n\t\t});',start)+len('\n\t\t});')
+          s=s[:start]+'if (this.passwordRecoveryButton != null) {\n'+s[start:end]+'\n\t\t}'+s[end:]
+          p.write_text(s)
+          print('Patched six optional classic account UI controls')
+          PY
+          git diff --stat
           export JAVA_HOME="$JAVA_HOME_17_X64"
           export PATH="$JAVA_HOME/bin:$PATH"
           chmod +x gradlew
@@ -260,7 +281,7 @@ jobs:
               await page.goto('http://127.0.0.1:8765/play/',{waitUntil:'domcontentloaded'});
               await page.locator('#dir-input').waitFor({state:'attached'});
               await page.locator('#dir-input').setInputFiles(path.join(process.env.RUNNER_TEMP,'wc3-data'),{timeout:180000});
-              await page.waitForFunction(()=>window.__testEngineEvents.some(e=>e.includes('WarsmashGdxMenuScreen')),null,{timeout:240000});
+              await page.waitForFunction(()=>window.__testEngineEvents.some(e=>e.includes('WarsmashGdxMenuScreen')),null,{timeout:180000});
               await page.waitForTimeout(3000);
               await page.screenshot({path:path.join(out,'verified-engine-menu.png')});
               const frames=path.join(process.env.RUNNER_TEMP,'menu-frames'); fs.mkdirSync(frames,{recursive:true});
@@ -268,6 +289,7 @@ jobs:
               console.log('Engine reached Warcraft menu with original imported assets; no gameplay claim yet.');
               // The actual map must be chosen through the real menu; no synthetic map or fabricated gameplay frames.
             }finally{
+              await page.screenshot({path:path.join(out,'diagnostic-final-screen.png')}).catch(()=>{});
               fs.writeFileSync(path.join(out,'engine-report.json'),JSON.stringify({events:await page.evaluate(()=>window.__testEngineEvents||[]),logs:logs.slice(-250)},null,2));
               await browser.close();
             }
