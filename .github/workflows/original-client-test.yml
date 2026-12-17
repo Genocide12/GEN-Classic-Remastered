@@ -247,6 +247,58 @@ jobs:
           git diff --stat
           export JAVA_HOME="$JAVA_HOME_17_X64"
           export PATH="$JAVA_HOME/bin:$PATH"
+          # Isolate compatibility workaround to this research build.
+          # The original desktop Battle.net UI is not required for local map testing.
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('core/src/com/etheller/warsmash/viewer5/handlers/w3x/ui/MenuUI.java')
+          s=p.read_text()
+          def replace(s,old,new):
+              assert s.count(old)==1, repr(old)
+              return s.replace(old,new,1)
+          s=replace(s,'this.battleNetUI = new BattleNetUI(', 'if (!GEN_CLASSIC_OFFLINE_PROBE) {\n\t\tthis.battleNetUI = new BattleNetUI(')
+          s=replace(s,'this.dialog = new DialogWar3(this.rootFrame, this.uiViewport);','} else {\n\t\t\tthis.battleNetButton.setEnabled(false);\n\t\t\tthis.realmButton.setEnabled(false);\n\t\t}\n\t\tthis.dialog = new DialogWar3(this.rootFrame, this.uiViewport);')
+          s=replace(s,'private BattleNetUI battleNetUI;','public static boolean GEN_CLASSIC_OFFLINE_PROBE = false;\n\tprivate BattleNetUI battleNetUI;')
+          s=replace(s,'&& (!this.battleNetUI.getDoors().isVisible() || this.battleNetUI.getDoors().isSequenceEnded())) {','&& (this.battleNetUI == null || !this.battleNetUI.getDoors().isVisible() || this.battleNetUI.getDoors().isSequenceEnded())) {')
+          s=replace(s,'if (this.battleNetUI.getDoors().isVisible()) {','if (this.battleNetUI != null && this.battleNetUI.getDoors().isVisible()) {')
+          s=replace(s,'this.battleNetButton.setEnabled(b);','this.battleNetButton.setEnabled(b && !GEN_CLASSIC_OFFLINE_PROBE);')
+          s=replace(s,'this.realmButton.setEnabled(b);','this.realmButton.setEnabled(b && !GEN_CLASSIC_OFFLINE_PROBE);')
+          p.write_text(s)
+          p=Path('html/src/com/etheller/warsmash/html/engineworker/EngineWorkerMain.java')
+          s=p.read_text()
+          old='realEngine.setScreen(new com.etheller.warsmash.WarsmashGdxMenuScreen(\n\t\t\t\t\twarsmashIni, realEngine, gameDataSource));'
+          new='''com.etheller.warsmash.viewer5.handlers.w3x.ui.MenuUI.GEN_CLASSIC_OFFLINE_PROBE = true;
+              final com.etheller.warsmash.WarsmashGdxMenuScreen menu =
+                  new com.etheller.warsmash.WarsmashGdxMenuScreen(warsmashIni, realEngine, gameDataSource);
+              realEngine.setScreen(menu);
+              postMessage("GEN_PROBE: menu constructed; original game assets loaded");
+              String selected = null;
+              boolean dota = false;
+              for (final String path : OpfsBridge.listUnder("Maps/")) {
+                  final String lower = path.toLowerCase(java.util.Locale.ROOT);
+                  if (lower.endsWith(".w3x") && lower.contains("dota") && lower.contains("500")) {
+                      selected = path;
+                      dota = true;
+                      break;
+                  }
+                  if (lower.endsWith(".w3x") && lower.contains("echoisles")) selected = path;
+              }
+              if (selected == null) {
+                  for (final String path : OpfsBridge.listUnder("Maps/")) {
+                      final String lower = path.toLowerCase(java.util.Locale.ROOT);
+                      if (lower.endsWith(".w3x") && !lower.contains("dota")) { selected = path; break; }
+                  }
+              }
+              if (selected != null) {
+                  postMessage("GEN_PROBE: selected " + (dota ? "DOTA_CANDIDATE " : "STOCK_WC3_ONLY ") + selected);
+                  menu.getMenuUI().startMap(selected);
+              } else {
+                  postMessage("GEN_PROBE: no eligible map available");
+              }'''
+          s=replace(s,old,new)
+          p.write_text(s)
+          PY
+          git diff --stat
           chmod +x gradlew
           ./gradlew --no-daemon :html:buildWeb
       - name: Test asset import and actual engine menu boot
@@ -273,7 +325,7 @@ jobs:
               const Native=window.Worker;
               window.Worker=class extends Native{
                 constructor(...args){super(...args);this.addEventListener('message',e=>{
-                  if(typeof e.data==='string' && /setScreen\(WarsmashGdx(Menu|Map)Screen\)/.test(e.data)) window.__testEngineEvents.push(e.data);
+                  if(typeof e.data==='string' && /setScreen\(WarsmashGdx(Menu|Map)Screen\)|GEN_PROBE:/.test(e.data)) window.__testEngineEvents.push(e.data);
                 });}
               };
             });
@@ -281,23 +333,36 @@ jobs:
               await page.goto('http://127.0.0.1:8765/play/',{waitUntil:'domcontentloaded'});
               await page.locator('#dir-input').waitFor({state:'attached'});
               await page.locator('#dir-input').setInputFiles(path.join(process.env.RUNNER_TEMP,'wc3-data'),{timeout:180000});
-              await page.waitForFunction(()=>window.__testEngineEvents.some(e=>e.includes('WarsmashGdxMenuScreen')),null,{timeout:180000});
-              await page.waitForTimeout(3000);
-              await page.screenshot({path:path.join(out,'verified-engine-menu.png')});
-              const frames=path.join(process.env.RUNNER_TEMP,'menu-frames'); fs.mkdirSync(frames,{recursive:true});
-              for(let i=0;i<24;i++){await page.screenshot({path:path.join(frames,'frame-'+String(i).padStart(3,'0')+'.png')});await page.waitForTimeout(200);}
-              console.log('Engine reached Warcraft menu with original imported assets; no gameplay claim yet.');
-              // The actual map must be chosen through the real menu; no synthetic map or fabricated gameplay frames.
+              await page.waitForFunction(()=>window.__testEngineEvents.some(e=>e.includes('GEN_PROBE: selected')),null,{timeout:150000});
+              const chosen=await page.evaluate(()=>window.__testEngineEvents.find(e=>e.includes('GEN_PROBE: selected')));
+              console.log(chosen);
+              await page.waitForFunction(()=>window.__testEngineEvents.some(e=>e.includes('WarsmashGdxMapScreen')),null,{timeout:180000});
+              await page.waitForTimeout(5000);
+              if(logs.some(l=>/Fatal Error|PAGE ERROR/.test(l))) throw Error('Fatal engine error detected');
+              const label=chosen.includes('DOTA_CANDIDATE')?'dota-candidate':'stock-warcraft-only';
+              const frames=path.join(process.env.RUNNER_TEMP,'gameplay-frames');
+              fs.mkdirSync(frames,{recursive:true});
+              await page.screenshot({path:path.join(out,label+'.png')});
+              for(let i=0;i<32;i++){
+                if(i===6) await page.keyboard.press('ArrowRight');
+                if(i===14) await page.keyboard.press('ArrowUp');
+                await page.screenshot({path:path.join(frames,'frame-'+String(i).padStart(3,'0')+'.png')});
+                await page.waitForTimeout(220);
+              }
+              if(logs.some(l=>/Fatal Error|PAGE ERROR/.test(l))) throw Error('Fatal engine error during capture');
+              fs.writeFileSync(path.join(process.env.RUNNER_TEMP,'capture-label.txt'),label);
+              console.log('GEN_PROBE: map screen reached and captured; no full match parity claim.');
             }finally{
               await page.screenshot({path:path.join(out,'diagnostic-final-screen.png')}).catch(()=>{});
+              await page.screenshot({path:path.join(out,'last-browser-state.png')}).catch(()=>{});
               fs.writeFileSync(path.join(out,'engine-report.json'),JSON.stringify({events:await page.evaluate(()=>window.__testEngineEvents||[]),logs:logs.slice(-250)},null,2));
               await browser.close();
             }
           })().catch(e=>{console.error(e);process.exit(1)});
           JS
           node capture.cjs
-          if command -v ffmpeg >/dev/null && [ -f "$RUNNER_TEMP/menu-frames/frame-000.png" ]; then
-            ffmpeg -hide_banner -loglevel error -y -framerate 4 -i "$RUNNER_TEMP/menu-frames/frame-%03d.png" -vf "scale=960:-1:flags=lanczos,split[a][b];[a]palettegen[p];[b][p]paletteuse" -loop 0 "$GITHUB_WORKSPACE/evidence/verified-menu-only.gif"
+          if command -v ffmpeg >/dev/null && [ -f "$RUNNER_TEMP/capture-label.txt" ] && [ -f "$RUNNER_TEMP/gameplay-frames/frame-000.png" ]; then
+            ffmpeg -hide_banner -loglevel error -y -framerate 4 -i "$RUNNER_TEMP/gameplay-frames/frame-%03d.png" -vf "scale=960:-1:flags=lanczos,split[a][b];[a]palettegen[p];[b][p]paletteuse" -loop 0 "$GITHUB_WORKSPACE/evidence/$(cat "$RUNNER_TEMP/capture-label.txt").gif"
           fi
       - name: Save diagnostic evidence, never game archives
         if: always()
