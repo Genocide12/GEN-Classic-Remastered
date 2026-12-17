@@ -217,6 +217,52 @@ jobs:
           for f in matches: print('Candidate map',f.name,f.stat().st_size,hashlib.sha256(f.read_bytes()).hexdigest(),flush=True)
           print('If sourced from the client pack, candidate map authenticity still needs official hash verification.')
           PY
+      - name: Fetch original DotA Allstars 6.83d if iCCup map is unavailable
+        run: |
+          python3 - <<'PY'
+          import urllib.request as u, urllib.parse as p, html.parser, hashlib, zipfile, io, os
+          from pathlib import Path
+          stage=Path(os.environ['RUNNER_TEMP'])/'wc3-data'/'Maps'/'Download'
+          if any('500' in f.name and 'dota' in f.name.lower() for f in stage.glob('*.w3x')):
+              print('Using iCCup 500 candidate',flush=True)
+              raise SystemExit(0)
+          class Links(html.parser.HTMLParser):
+              def __init__(self): super().__init__(); self.links=[]
+              def handle_starttag(self,tag,attrs):
+                  if tag=='a':
+                      h=dict(attrs).get('href','')
+                      if '/maps/254544/download/' in h: self.links.append(h)
+          def fetch(url,referer=None,cap=40*1024**2):
+              headers={'User-Agent':'Mozilla/5.0 (compatible; GEN-Classic compatibility test)'}
+              if referer: headers['Referer']=referer
+              with u.urlopen(u.Request(url,headers=headers),timeout=45) as r:
+                  b=r.read(cap+1)
+                  if len(b)>cap: raise ValueError('Response exceeds size limit')
+                  return b
+          candidates=[('https://wc3maps.com/api/download/91','https://wc3maps.com/map/91/DotA_v6.83d'),
+                      ('https://www.getdota.info/maps/DotA%20v6.83d.zip','https://www.getdota.info/')]
+          page='https://www.epicwar.com/maps/254544/'
+          try:
+              parser=Links(); parser.feed(fetch(page,cap=2*1024**2).decode('utf-8','replace'))
+              for href in parser.links:
+                  url=p.urljoin(page,href)
+                  if p.urlparse(url).hostname=='www.epicwar.com': candidates.append((url,page))
+          except Exception as e: print('EpicWar page:',type(e).__name__,str(e),flush=True)
+          for url,referer in candidates:
+              try:
+                  b=fetch(url,referer)
+                  if b.startswith(b'PK'):
+                      with zipfile.ZipFile(io.BytesIO(b)) as z:
+                          entries=[i for i in z.infolist() if i.filename.lower().endswith('.w3x') and 1*1024**2<i.file_size<40*1024**2]
+                          if len(entries)!=1: raise ValueError('Unexpected map archive contents')
+                          b=z.read(entries[0])
+                  if len(b)<1024**2 or b[:4] not in (b'HM3W',b'MPQ\x1a',b'MPQ\x1b'): raise ValueError('Not a valid Warcraft map container')
+                  f=stage/'DotA_v6.83d.w3x'; f.write_bytes(b)
+                  print('Classic DotA 6.83d candidate:',referer,'bytes',len(b),'SHA256',hashlib.sha256(b).hexdigest(),flush=True)
+                  break
+              except Exception as e: print('Map source failed:',referer,type(e).__name__,str(e),flush=True)
+          else: raise RuntimeError('No real DotA map retrieved; do not substitute melee map')
+          PY
       - name: Keep only the selected real map for the browser smoke test
         run: |
           python3 - <<'PY'
@@ -227,7 +273,8 @@ jobs:
           dota=[p for p in maps if 'dota' in p.name.lower() and '500' in p.name.lower() and p.suffix.lower()=='.w3x']
           echo=[p for p in maps if 'echoisles' in p.name.lower().replace(' ','') and p.suffix.lower()=='.w3x']
           stock=[p for p in maps if 'dota' not in p.name.lower() and p.suffix.lower()=='.w3x']
-          chosen=(dota or echo or stock)
+          classic=[p for p in maps if p.name.lower()=='dota_v6.83d.w3x']
+          chosen=(dota or classic)
           if not chosen: raise RuntimeError('No eligible original map')
           chosen=chosen[0]
           for p in maps:
@@ -294,7 +341,7 @@ jobs:
               boolean dota = false;
               for (final String path : OpfsBridge.listUnder("Maps/")) {
                   final String lower = path.toLowerCase(java.util.Locale.ROOT);
-                  if (lower.endsWith(".w3x") && lower.contains("dota") && lower.contains("500")) {
+                  if (lower.endsWith(".w3x") && lower.contains("dota") && (lower.contains("500") || lower.contains("6.83d"))) {
                       selected = path;
                       dota = true;
                       break;
@@ -367,11 +414,12 @@ jobs:
               await page.waitForFunction(()=>window.__testEngineEvents.some(e=>e.includes('WarsmashGdxMapScreen')),null,{timeout:180000});
               await page.waitForTimeout(5000);
               if(logs.some(l=>/Fatal Error|PAGE ERROR/.test(l))) throw Error('Fatal engine error detected');
-              const label=chosen.includes('DOTA_CANDIDATE')?'dota-candidate':'stock-warcraft-only';
+              const label=chosen.includes('500')?'iccup-500-candidate':'dota-6.83d-candidate';
+              if(!chosen.includes('DOTA_CANDIDATE')) throw Error('Not a DotA map');
               const frames=path.join(process.env.RUNNER_TEMP,'gameplay-frames');
               fs.mkdirSync(frames,{recursive:true});
               await page.screenshot({path:path.join(out,label+'.png')});
-              for(let i=0;i<32;i++){
+              for(let i=0;i<24;i++){
                 if(i===6) await page.keyboard.press('ArrowRight');
                 if(i===14) await page.keyboard.press('ArrowUp');
                 await page.screenshot({path:path.join(frames,'frame-'+String(i).padStart(3,'0')+'.png')});
@@ -391,9 +439,25 @@ jobs:
           })().catch(e=>{console.error(e);process.exit(1)});
           JS
           node capture.cjs
-          if command -v ffmpeg >/dev/null && [ -f "$RUNNER_TEMP/capture-label.txt" ] && [ -f "$RUNNER_TEMP/gameplay-frames/frame-000.png" ]; then
-            ffmpeg -hide_banner -loglevel error -y -framerate 4 -i "$RUNNER_TEMP/gameplay-frames/frame-%03d.png" -vf "scale=960:-1:flags=lanczos,split[a][b];[a]palettegen[p];[b][p]paletteuse" -loop 0 "$GITHUB_WORKSPACE/evidence/$(cat "$RUNNER_TEMP/capture-label.txt").gif"
-          fi
+          test -f "$RUNNER_TEMP/capture-label.txt"
+          python3 -m venv "$RUNNER_TEMP/gif-env"
+          "$RUNNER_TEMP/gif-env/bin/pip" -q install Pillow==11.3.0
+          "$RUNNER_TEMP/gif-env/bin/python" - <<'PY'
+          from PIL import Image,ImageChops
+          from pathlib import Path
+          import os
+          root=Path(os.environ['RUNNER_TEMP'])
+          label=(root/'capture-label.txt').read_text().strip()
+          files=sorted((root/'gameplay-frames').glob('frame-*.png'))
+          assert len(files)>=12
+          frames=[Image.open(f).convert('RGB') for f in files]
+          changed=sum(ImageChops.difference(frames[0],f).getbbox() is not None for f in frames[1:])
+          print('Recorded real browser frames:',len(frames),'distinct from first:',changed)
+          for f in frames: f.thumbnail((960,600),Image.Resampling.LANCZOS)
+          out=Path(os.environ['GITHUB_WORKSPACE'])/'evidence'/(label+'.gif')
+          frames[0].save(out,save_all=True,append_images=frames[1:],duration=350,loop=0,optimize=False)
+          with Image.open(out) as im: print('Verified GIF',out.name,'frames',im.n_frames,'size',out.stat().st_size)
+          PY
       - name: Save diagnostic evidence, never game archives
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
