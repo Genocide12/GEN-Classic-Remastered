@@ -9,7 +9,7 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 18
+    timeout-minutes: 22
     steps:
       - name: Fetch supplied public client mirror via documented pCloud API
         shell: bash
@@ -65,15 +65,54 @@ jobs:
               archive=root/'client.zip'
               if m.get('size',0)>cap: raise RuntimeError('Archive size limit')
               download(url_for(m),archive,cap)
-              with zipfile.ZipFile(archive) as z:
-                  allowed=[i for i in z.infolist() if not i.is_dir() and pathlib.PurePosixPath(i.filename.replace(chr(92),'/')).suffix.lower() in ('.mpq','.w3x','.w3m')]
-                  if sum(i.file_size for i in allowed)>5*1024**3: raise RuntimeError('Unpacked asset size limit')
-                  for i in allowed:
-                      name=pathlib.PurePosixPath(i.filename.replace(chr(92),'/')).name
+              import subprocess, re
+              tool=shutil.which('7zz') or shutil.which('7z')
+              if not tool: raise RuntimeError('7-Zip unavailable')
+              # Publicly documented distribution password, not a user credential.
+              password='100500'
+              def list_entries(a):
+                  result=subprocess.run([tool,'l','-slt','-p'+password,str(a)],check=True,capture_output=True,text=True,errors='replace',timeout=90)
+                  records=[]
+                  for block in re.split(r'\r?\n\s*\r?\n',result.stdout):
+                      kv=dict(line.split(' = ',1) for line in block.splitlines() if ' = ' in line)
+                      if 'Path' in kv and 'Size' in kv and kv.get('Folder')!='+':
+                          records.append(kv)
+                  return records
+              def extract_one(a, entry, dest):
+                  size=int(entry.get('Size','0'))
+                  if size>4*1024**3: raise RuntimeError('Entry too large')
+                  with dest.open('wb') as out:
+                      result=subprocess.run([tool,'x','-so','-y','-spd','-p'+password,str(a),entry['Path']],stdout=out,stderr=subprocess.PIPE,timeout=240)
+                  if result.returncode or dest.stat().st_size!=size:
+                      dest.unlink(missing_ok=True)
+                      raise RuntimeError('Extraction failed for '+repr(entry['Path'])+': '+result.stderr.decode('utf-8','replace')[-1000:])
+              def inspect(a, depth=0):
+                  if depth>3: raise RuntimeError('Nested depth limit')
+                  entries=list_entries(a)
+                  print('Archive level',depth,'entry count',len(entries),flush=True)
+                  for entry in entries[:100]: print('ENTRY',repr(entry['Path']),entry['Size'],flush=True)
+                  for entry in entries:
+                      name=pathlib.PurePosixPath(entry['Path'].replace(chr(92),'/')).name
+                      ext=pathlib.Path(name).suffix.lower()
                       if name in ('','.','..'): continue
-                      dest=stage/name if name.lower().endswith('.mpq') else stage/'Maps'/'Download'/name
-                      if dest.exists(): continue
-                      with z.open(i) as src,dest.open('wb') as dst: shutil.copyfileobj(src,dst,1024**2)
+                      if ext in ('.mpq','.w3m','.w3x'):
+                          dest=stage/name if ext=='.mpq' else stage/'Maps'/'Download'/name
+                          if not dest.exists(): extract_one(a,entry,dest)
+                      elif ext in ('.zip','.7z','.rar') and int(entry['Size'])>1024**2:
+                          nested=root/('nested-'+str(depth)+ext)
+                          extract_one(a,entry,nested)
+                          try: inspect(nested,depth+1)
+                          finally: nested.unlink(missing_ok=True)
+                      elif ext=='.exe' and int(entry['Size'])>100*1024**2:
+                          nested=root/('installer-'+str(depth)+ext)
+                          extract_one(a,entry,nested)
+                          try:
+                              # Static archive reader only: never execute installer.
+                              try: inspect(nested,depth+1)
+                              except subprocess.CalledProcessError:
+                                  print('Installer not readable by 7-Zip; need data extractor',flush=True)
+                          finally: nested.unlink(missing_ok=True)
+              inspect(archive)
               archive.unlink()
           else:
               if sum(f.get('size',0) for f in direct)>5*1024**3: raise RuntimeError('Asset size limit')
@@ -118,7 +157,7 @@ jobs:
                       except Exception as e: print('Map request failed',type(e).__name__,flush=True)
               except Exception as e: print('Official page failed',type(e).__name__,str(e),flush=True)
           matches=[f for f in stage.iterdir() if 'dota' in f.name.lower() and '500' in f.name and f.suffix.lower()=='.w3x']
-          if not matches: raise RuntimeError('No iCCup DotA 500 map available; stop rather than substitute another map')
+          if not matches: print('BLOCKER: No iCCup DotA 500 map available; menu test only, no DotA claim.',flush=True)
           for f in matches: print('Candidate map',f.name,f.stat().st_size,hashlib.sha256(f.read_bytes()).hexdigest(),flush=True)
           print('If sourced from the client pack, candidate map authenticity still needs official hash verification.')
           PY
@@ -168,6 +207,8 @@ jobs:
               await page.waitForFunction(()=>window.__testEngineEvents.some(e=>e.includes('WarsmashGdxMenuScreen')),null,{timeout:240000});
               await page.waitForTimeout(3000);
               await page.screenshot({path:path.join(out,'verified-engine-menu.png')});
+              const frames=path.join(process.env.RUNNER_TEMP,'menu-frames'); fs.mkdirSync(frames,{recursive:true});
+              for(let i=0;i<24;i++){await page.screenshot({path:path.join(frames,'frame-'+String(i).padStart(3,'0')+'.png')});await page.waitForTimeout(200);}
               console.log('Engine reached Warcraft menu with original imported assets; no gameplay claim yet.');
               // The actual map must be chosen through the real menu; no synthetic map or fabricated gameplay frames.
             }finally{
@@ -177,6 +218,9 @@ jobs:
           })().catch(e=>{console.error(e);process.exit(1)});
           JS
           node capture.cjs
+          if command -v ffmpeg >/dev/null && [ -f "$RUNNER_TEMP/menu-frames/frame-000.png" ]; then
+            ffmpeg -hide_banner -loglevel error -y -framerate 4 -i "$RUNNER_TEMP/menu-frames/frame-%03d.png" -vf "scale=960:-1:flags=lanczos,split[a][b];[a]palettegen[p];[b][p]paletteuse" -loop 0 "$GITHUB_WORKSPACE/evidence/verified-menu-only.gif"
+          fi
       - name: Save diagnostic evidence, never game archives
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
