@@ -217,6 +217,24 @@ jobs:
           for f in matches: print('Candidate map',f.name,f.stat().st_size,hashlib.sha256(f.read_bytes()).hexdigest(),flush=True)
           print('If sourced from the client pack, candidate map authenticity still needs official hash verification.')
           PY
+      - name: Keep only the selected real map for the browser smoke test
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import os
+          root=Path(os.environ['RUNNER_TEMP'])/'wc3-data'
+          maps=sorted(p for p in root.rglob('*') if p.is_file() and p.suffix.lower() in ('.w3m','.w3x'))
+          dota=[p for p in maps if 'dota' in p.name.lower() and '500' in p.name.lower() and p.suffix.lower()=='.w3x']
+          echo=[p for p in maps if 'echoisles' in p.name.lower().replace(' ','') and p.suffix.lower()=='.w3x']
+          stock=[p for p in maps if 'dota' not in p.name.lower() and p.suffix.lower()=='.w3x']
+          chosen=(dota or echo or stock)
+          if not chosen: raise RuntimeError('No eligible original map')
+          chosen=chosen[0]
+          for p in maps:
+              if p!=chosen: p.unlink()
+          print('Map for smoke test:',chosen.relative_to(root),'bytes',chosen.stat().st_size,flush=True)
+          print('Total staged bytes:',sum(p.stat().st_size for p in root.rglob('*') if p.is_file()),flush=True)
+          PY
       - name: Fetch exact verified upstream and compile
         run: |
           git init warsmash
@@ -318,6 +336,10 @@ jobs:
             const page=await browser.newPage({viewport:{width:1440,height:900},deviceScaleFactor:1});
             const out=path.join(process.env.GITHUB_WORKSPACE,'evidence');
             const logs=[];
+            const cdp=await page.context().newCDPSession(page);
+            await cdp.send('Storage.overrideQuotaForOrigin',{origin:'http://127.0.0.1:8765',quotaSize:8*1024**3});
+            page.on('console',m=>{if(/fatal|exception|error/i.test(m.text())) console.log(m.text().slice(0,2000));});
+            page.on('requestfailed',r=>logs.push('REQUEST FAILED '+r.url()+' '+JSON.stringify(r.failure())));
             page.on('console',m=>{if(/error|exception|map|screen|staged|engine/i.test(m.text())) logs.push(m.text().slice(0,2000));});
             page.on('pageerror',e=>logs.push('PAGE ERROR '+String(e)));
             await page.addInitScript(()=>{
@@ -332,8 +354,14 @@ jobs:
             try{
               await page.goto('http://127.0.0.1:8765/play/',{waitUntil:'domcontentloaded'});
               await page.locator('#dir-input').waitFor({state:'attached'});
+              await page.waitForFunction(()=>typeof window.__startEngine==='function');
+              const quota=await page.evaluate(()=>navigator.storage.estimate());
+              console.log('Browser storage estimate:',JSON.stringify(quota));
+              if((quota.quota||0)<2*1024**3) throw Error('Browser storage override insufficient');
               await page.locator('#dir-input').setInputFiles(path.join(process.env.RUNNER_TEMP,'wc3-data'),{timeout:180000});
-              await page.waitForFunction(()=>window.__testEngineEvents.some(e=>e.includes('GEN_PROBE: selected')),null,{timeout:150000});
+              await page.waitForFunction(()=>window.__testEngineEvents.some(e=>e.includes('GEN_PROBE: selected'))||document.querySelector('.boot-error')?.textContent?.trim(),null,{timeout:180000});
+              const stageError=await page.locator('.boot-error').textContent({timeout:1000}).catch(()=>null);
+              if(stageError) throw Error(stageError);
               const chosen=await page.evaluate(()=>window.__testEngineEvents.find(e=>e.includes('GEN_PROBE: selected')));
               console.log(chosen);
               await page.waitForFunction(()=>window.__testEngineEvents.some(e=>e.includes('WarsmashGdxMapScreen')),null,{timeout:180000});
@@ -355,7 +383,9 @@ jobs:
             }finally{
               await page.screenshot({path:path.join(out,'diagnostic-final-screen.png')}).catch(()=>{});
               await page.screenshot({path:path.join(out,'last-browser-state.png')}).catch(()=>{});
-              fs.writeFileSync(path.join(out,'engine-report.json'),JSON.stringify({events:await page.evaluate(()=>window.__testEngineEvents||[]),logs:logs.slice(-250)},null,2));
+              const report={events:await page.evaluate(()=>window.__testEngineEvents||[]),logs:logs.slice(-250),body:(await page.locator('body').innerText()).slice(0,2000),storage:await page.evaluate(()=>navigator.storage.estimate())};
+              console.log(JSON.stringify(report));
+              fs.writeFileSync(path.join(out,'engine-report.json'),JSON.stringify(report,null,2));
               await browser.close();
             }
           })().catch(e=>{console.error(e);process.exit(1)});
