@@ -1,0 +1,54 @@
+name: Inspect downloaded original client package
+on:
+  push:
+    branches: [feat/warsmash-integration]
+    paths: ['.github/workflows/inspect-client-package.yml']
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Fetch verified archive and inspect nested package structure
+        run: |
+          python3 - <<'PY'
+          import urllib.request as u, urllib.parse as p, json, os, pathlib, hashlib, zipfile, tempfile, subprocess, shutil, collections
+          code='XZx2E07ZTap05f0apvF99TWMeE4bkuiuChYxQYJrkMbxNHiaODSX'
+          with u.urlopen('https://eapi.pcloud.com/getpublinkdownload?'+p.urlencode({'code':code}),timeout=30) as r: link=json.load(r)
+          assert link['result']==0
+          with tempfile.TemporaryDirectory() as d:
+              root=pathlib.Path(d); archive=root/'client.zip'; h=hashlib.sha256(); n=0
+              with u.urlopen('https://'+link['hosts'][0]+link['path'],timeout=60) as r, archive.open('wb') as f:
+                  while b:=r.read(1024**2):
+                      n+=len(b)
+                      if n>2*1024**3: raise RuntimeError('size limit')
+                      h.update(b); f.write(b)
+              assert h.hexdigest()=='d447397a669af727ba49460172b0b8313bf525afb9e8e9d6b6ae70e8989db8a2','archive changed'
+              print('Verified bytes:',n,flush=True)
+              with zipfile.ZipFile(archive) as z:
+                  entries=[i for i in z.infolist() if not i.is_dir()]
+                  print('Entries:',len(entries),flush=True)
+                  print('Extensions:',dict(collections.Counter(pathlib.PurePosixPath(i.filename).suffix.lower() for i in entries).most_common(40)),flush=True)
+                  for i in entries[:200]:
+                      with z.open(i) as f: magic=f.read(24)
+                      print('ENTRY',repr(i.filename),'bytes',i.file_size,'magic',magic.hex(),flush=True)
+                  tool=shutil.which('7zz') or shutil.which('7z')
+                  print('7zip available:',bool(tool),flush=True)
+                  for idx,i in enumerate(entries):
+                      with z.open(i) as f: magic=f.read(8)
+                      if not (i.filename.lower().endswith(('.zip','.7z','.rar','.exe','.bin')) or magic.startswith((b'PK',b'7z',b'Rar!'))): continue
+                      if i.file_size<1024**2 or i.file_size>2*1024**3: continue
+                      dst=root/('nested-'+str(idx)+pathlib.PurePosixPath(i.filename).suffix)
+                      with z.open(i) as src,dst.open('wb') as out: shutil.copyfileobj(src,out,1024**2)
+                      try:
+                          if tool:
+                              r=subprocess.run([tool,'l','-slt',str(dst)],capture_output=True,text=True,errors='replace',timeout=90)
+                              lines=r.stdout.splitlines()
+                              print('NESTED',repr(i.filename),'returncode',r.returncode,flush=True)
+                              print('\n'.join(lines[:40]),flush=True)
+                              print('\n'.join(x for x in lines if x.startswith('Path = ') and ('.mpq' in x.lower() or '.w3x' in x.lower() or '.w3m' in x.lower() or '.7z' in x.lower() or '.bin' in x.lower() or '.exe' in x.lower()))[:24000],flush=True)
+                              if r.returncode: print(r.stderr[:1000],flush=True)
+                      finally: dst.unlink()
+              print('Inspection complete; no installer executed or game files uploaded.',flush=True)
+          PY
