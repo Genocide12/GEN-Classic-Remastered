@@ -9,7 +9,7 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 22
+    timeout-minutes: 25
     steps:
       - name: Fetch supplied public client mirror via documented pCloud API
         shell: bash
@@ -86,6 +86,8 @@ jobs:
                   if result.returncode or dest.stat().st_size!=size:
                       dest.unlink(missing_ok=True)
                       raise RuntimeError('Extraction failed for '+repr(entry['Path'])+': '+result.stderr.decode('utf-8','replace')[-1000:])
+              installers=root/'installers'
+              installers.mkdir(exist_ok=True)
               def inspect(a, depth=0):
                   if depth>3: raise RuntimeError('Nested depth limit')
                   entries=list_entries(a)
@@ -95,7 +97,14 @@ jobs:
                       name=pathlib.PurePosixPath(entry['Path'].replace(chr(92),'/')).name
                       ext=pathlib.Path(name).suffix.lower()
                       if name in ('','.','..'): continue
-                      if ext in ('.mpq','.w3m','.w3x'):
+                      if name.lower()=='installer tome.mpq':
+                          role='roc' if 'ROC Installer' in entry['Path'] else 'tft' if 'TFT Installer' in entry['Path'] else None
+                          if role:
+                              (installers/role).mkdir(exist_ok=True)
+                              extract_one(a,entry,installers/role/'Installer Tome.mpq')
+                      elif name.lower()=='war3tft_126a_english.exe':
+                          extract_one(a,entry,installers/'War3TFT_126a_English.exe')
+                      elif ext in ('.mpq','.w3m','.w3x'):
                           dest=stage/name if ext=='.mpq' else stage/'Maps'/'Download'/name
                           if not dest.exists(): extract_one(a,entry,dest)
                       elif ext in ('.zip','.7z','.rar') and int(entry['Size'])>1024**2:
@@ -125,16 +134,63 @@ jobs:
           maps=list((stage/'Maps'/'Download').glob('*'))
           for f in mpqs: print('MPQ',f.name,f.stat().st_size,flush=True)
           for f in maps: print('Map',f.name,f.stat().st_size,flush=True)
-          if not any(f.name.lower()=='war3.mpq' for f in mpqs): raise RuntimeError('Original war3.mpq not found')
-          if not any(f.name.lower()=='war3x.mpq' for f in mpqs): raise RuntimeError('Original war3x.mpq not found')
-          print('Original base and expansion MPQ archives present',flush=True)
+          for name in ('roc/Installer Tome.mpq','tft/Installer Tome.mpq','War3TFT_126a_English.exe'):
+              f=root/'installers'/name
+              if not f.is_file(): raise RuntimeError('Missing source component: '+name)
+              print('Verified installer component',name,f.stat().st_size,flush=True)
+          PY
+      - name: Repack installer data and apply official patch statically (no game EXE execution)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libstorm-dev
+          git init "$RUNNER_TEMP/refrozen"
+          cd "$RUNNER_TEMP/refrozen"
+          git remote add origin https://github.com/retronative/refrozen.git
+          git fetch --depth 1 origin 070ad9a1bc5c848c9e4a2179d47697a4a959ba88
+          git checkout --detach FETCH_HEAD
+          mkdir -p build
+          cc -O2 scripts/bnupdate_patch.c -o build/bnupdate_patch
+          export REFROZEN_STORMLIB="$(ldconfig -p | awk '/libstorm\.so/{print $NF; exit}')"
+          test -f "$REFROZEN_STORMLIB"
+          python3 - <<'PY'
+          import sys, os, pathlib, tempfile, shutil
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])
+          sys.path.insert(0,str(root/'refrozen'/'scripts'))
+          import native_install as ni
+          install=root/'static-install'; install.mkdir(exist_ok=True)
+          log=[]
+          with tempfile.TemporaryDirectory(dir=root) as work:
+              for role in ('roc','tft'):
+                  # Asset preparation only: no license keys are generated, requested or injected.
+                  # The third-party game executables are treated only as inert patch data.
+                  counts=ni.install_product(str(root/'installers'/role),str(install),work,log,{})
+                  print('Installer manifest processed',role,counts,flush=True)
+              counts=ni.patch(str(root/'installers'/'War3TFT_126a_English.exe'),str(install),work,log)
+              print('Official patch records applied',counts,flush=True)
+          stage=root/'wc3-data'
+          for f in install.rglob('*'):
+              if not f.is_file(): continue
+              ext=f.suffix.lower()
+              if ext=='.mpq' and f.parent==install:
+                  dest=stage/f.name
+              elif ext in ('.w3x','.w3m') and f.relative_to(install).parts[0].lower()=='maps':
+                  dest=stage/f.relative_to(install)
+              else: continue
+              dest.parent.mkdir(parents=True,exist_ok=True)
+              if not dest.exists(): shutil.copyfile(f,dest)
+          for name in ('war3.mpq','war3x.mpq','war3patch.mpq'):
+              files=[f for f in stage.iterdir() if f.name.lower()==name]
+              if len(files)!=1 or files[0].stat().st_size==0: raise RuntimeError('Missing staged '+name)
+              print('Staged',files[0].name,files[0].stat().st_size,flush=True)
+          print('Stock map count:',sum(f.suffix.lower() in ('.w3x','.w3m') for f in stage.rglob('*')),flush=True)
+          shutil.rmtree(install)
           PY
       - name: Check official iCCup map page and stage original 500 if available
         run: |
           python3 - <<'PY'
           import urllib.request as u, urllib.parse as p, html.parser, pathlib, os, hashlib
           stage=pathlib.Path(os.environ['RUNNER_TEMP'])/'wc3-data'/'Maps'/'Download'
-          pages=['https://iccup.com/changelog/ICCup_DotA_500/72.html','https://iccup.com/files.html']
+          pages=['https://iccup.com/changelog/ICCup_DotA_500/72.html','https://iccup.com/files.html','https://iccup.com/files/']
           class Links(html.parser.HTMLParser):
               def __init__(self): super().__init__(); self.urls=[]
               def handle_starttag(self,tag,attrs):
@@ -231,4 +287,4 @@ jobs:
           if-no-files-found: ignore
       - name: Remove temporary game files
         if: always()
-        run: rm -rf "$RUNNER_TEMP/wc3-data" "$RUNNER_TEMP/client.zip"
+        run: rm -rf "$RUNNER_TEMP/wc3-data" "$RUNNER_TEMP/client.zip" "$RUNNER_TEMP/installers" "$RUNNER_TEMP/static-install"
