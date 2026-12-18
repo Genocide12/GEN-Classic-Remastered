@@ -294,9 +294,9 @@ jobs:
           int main(int argc, char **argv) {
               HANDLE archive = NULL;
               if (argc != 2 || !SFileOpenArchive(argv[1], 0, 0, &archive)) return 1;
-              const char *names[] = {"war3map.j", "Scripts\\war3map.j"};
+              const char *names[] = {"war3map.j", "Scripts\\war3map.j", "Scripts\\common.j", "common.j"};
               int found = 0;
-              for (int i = 0; i < 2; ++i) {
+              for (int i = 0; i < 4; ++i) {
                   HANDLE file = NULL;
                   if (!SFileOpenFileEx(archive, names[i], SFILE_OPEN_FROM_MPQ, &file)) {
                       printf("JASS_PROBE StormLib missing %s\n", names[i]);
@@ -310,6 +310,7 @@ jobs:
                   printf("JASS_PROBE StormLib %s bytes=%u config-marker=%d main-marker=%d\n",
                       names[i], (unsigned)size, strstr(data, "function config") != NULL,
                       strstr(data, "function main") != NULL);
+                  printf("JASS_PROBE native InitHashtable=%d SaveInteger=%d LoadInteger=%d\n", strstr(data, "InitHashtable") != NULL, strstr(data, "SaveInteger") != NULL, strstr(data, "LoadInteger") != NULL);
                   found++; free(data); SFileCloseFile(file);
               }
               SFileCloseArchive(archive);
@@ -320,6 +321,10 @@ jobs:
           mapfile -d '' maps < <(find "$RUNNER_TEMP/wc3-data" -type f -iname '*.w3x' -print0)
           test "${#maps[@]}" -eq 1
           "$RUNNER_TEMP/check-map-jass" "${maps[0]}"
+          while IFS= read -r -d '' archive; do
+            echo "JASS_PROBE archive $(basename "$archive")"
+            "$RUNNER_TEMP/check-map-jass" "$archive" || echo "JASS_PROBE archive has no relevant JASS script or read failed"
+          done < <(find "$RUNNER_TEMP/wc3-data" -maxdepth 1 -type f -iname '*.mpq' -print0)
       - name: Fetch exact verified upstream and compile
         run: |
           git init warsmash
@@ -448,6 +453,27 @@ jobs:
           helper="\tstatic void readConfigJassStrict(final DataSource dataSource, final JassProgram program, final String path) {\n\t\ttry (InputStream is = dataSource.getResourceAsStream(path)) {\n\t\t\tif (is == null) throw new IOException(\"missing JASS stream\");\n\t\t\tfinal ByteArrayOutputStream bytes = new ByteArrayOutputStream();\n\t\t\tfinal byte[] buffer = new byte[8192];\n\t\t\tint n;\n\t\t\twhile ((n = is.read(buffer)) != -1) {\n\t\t\t\tif (n == 0) throw new IOException(\"zero-byte JASS stream read\");\n\t\t\t\tbytes.write(buffer, 0, n);\n\t\t\t}\n\t\t\tString content = new String(bytes.toByteArray(), StandardCharsets.UTF_8);\n\t\t\tif (content.length() == 0) throw new IOException(\"empty JASS source\");\n\t\t\tif (content.charAt(0) == 0xFEFF) content = content.substring(1);\n\t\t\tif (!content.endsWith(\"\\n\")) content += \"\\n\";\n\t\t\tSystem.out.println(\"JASS_PROBE reading \" + path + \" bytes=\" + bytes.size()\n\t\t\t\t\t+ \" config-marker=\" + content.contains(\"function config\"));\n\t\t\tfinal SmashJassParser parser = new SmashJassParser(new StringReader(content));\n\t\t\tparser.scanAndParse(path, program);\n\t\t\tSystem.out.println(\"JASS_PROBE parsed \" + path);\n\t\t}\n\t\tcatch (final Exception e) {\n\t\t\tthrow new IllegalStateException(\"JASS_PROBE read/parse failed for \" + path + \": \" + e, e);\n\t\t}\n\t}\n\n"
           p.write_text(s[:begin]+helper+cfg+s[end:])
           PY
+          # WC3 1.26a stores modern JASS declarations in the patch MPQ.
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('html/src/com/etheller/warsmash/html/engineworker/EngineWorkerMain.java')
+          s=p.read_text()
+          old="\t\t\t\"war3xlocal.mpq\",\n"
+          new="\t\t\t\"war3xlocal.mpq\",\n\t\t\t\"war3patch.mpq\",\n"
+          assert s.count(old)==1
+          p.write_text(s.replace(old,new,1).replace('mounting main 4 in priority order','mounting classic MPQs in priority order'))
+          p=Path('core/src/com/etheller/warsmash/parsers/jass/Jass2.java')
+          s=p.read_text()
+          start=s.index("\t\t\tjassProgramVisitor.getJassNativeManager().createNative(\"InitHashtable\",")
+          end=s.index("\t\t\tjassProgramVisitor.getJassNativeManager().createNative(\"GetExpiredTimer\",",start)
+          block=s[start:end]
+          assert 'HaveSavedHandle' in block
+          pos=s.index("\tpublic static final class ConfigEnvironment {")
+          marker='\t\t\tregisterConversionAndStringNatives(jassProgramVisitor, gameUI);'
+          index=s.index(marker,pos)
+          s=s[:index]+block+s[index:]
+          p.write_text(s)
+          PY
           git diff --stat
           chmod +x gradlew
           ./gradlew --no-daemon :html:buildWeb
@@ -496,7 +522,7 @@ jobs:
               if(stageError) throw Error(stageError);
               const chosen=await page.evaluate(()=>window.__testEngineEvents.find(e=>e.includes('GEN_PROBE: selected')));
               console.log(chosen);
-              await page.waitForFunction(()=>window.__testEngineEvents.some(e=>e.includes('WarsmashGdxMapScreen')),null,{timeout:180000});
+              await Promise.race([page.waitForFunction(()=>window.__testEngineEvents.some(e=>e.includes('WarsmashGdxMapScreen')),null,{timeout:180000}),new Promise((_,reject)=>{const poll=setInterval(()=>{if(logs.some(l=>/Fatal Error|PAGE ERROR/.test(l))){clearInterval(poll);reject(Error('Fatal engine error detected before map screen'));}},250);setTimeout(()=>clearInterval(poll),180000).unref();})]);
               await page.waitForTimeout(5000);
               if(logs.some(l=>/Fatal Error|PAGE ERROR/.test(l))) throw Error('Fatal engine error detected');
               const label=chosen.includes('500')?'iccup-500-candidate':'dota-6.83d-candidate';
