@@ -284,6 +284,42 @@ jobs:
           print('Map for smoke test:',chosen.relative_to(root),'bytes',chosen.stat().st_size,flush=True)
           print('Total staged bytes:',sum(p.stat().st_size for p in root.rglob('*') if p.is_file()),flush=True)
           PY
+      - name: Verify original map JASS independently with StormLib
+        run: |
+          cat > "$RUNNER_TEMP/check-map-jass.c" <<'C'
+          #include <StormLib.h>
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <string.h>
+          int main(int argc, char **argv) {
+              HANDLE archive = NULL;
+              if (argc != 2 || !SFileOpenArchive(argv[1], 0, 0, &archive)) return 1;
+              const char *names[] = {"war3map.j", "Scripts\\war3map.j"};
+              int found = 0;
+              for (int i = 0; i < 2; ++i) {
+                  HANDLE file = NULL;
+                  if (!SFileOpenFileEx(archive, names[i], SFILE_OPEN_FROM_MPQ, &file)) {
+                      printf("JASS_PROBE StormLib missing %s\n", names[i]);
+                      continue;
+                  }
+                  DWORD high = 0, got = 0;
+                  DWORD size = SFileGetFileSize(file, &high);
+                  if (high || size == 0 || size > 64*1024*1024) return 2;
+                  char *data = calloc((size_t)size + 1, 1);
+                  if (!data || !SFileReadFile(file, data, size, &got, NULL) || got != size) return 3;
+                  printf("JASS_PROBE StormLib %s bytes=%u config-marker=%d main-marker=%d\n",
+                      names[i], (unsigned)size, strstr(data, "function config") != NULL,
+                      strstr(data, "function main") != NULL);
+                  found++; free(data); SFileCloseFile(file);
+              }
+              SFileCloseArchive(archive);
+              return found ? 0 : 4;
+          }
+          C
+          cc -O2 "$RUNNER_TEMP/check-map-jass.c" -lstorm -o "$RUNNER_TEMP/check-map-jass"
+          mapfile -d '' maps < <(find "$RUNNER_TEMP/wc3-data" -type f -iname '*.w3x' -print0)
+          test "${#maps[@]}" -eq 1
+          "$RUNNER_TEMP/check-map-jass" "${maps[0]}"
       - name: Fetch exact verified upstream and compile
         run: |
           git init warsmash
@@ -365,6 +401,53 @@ jobs:
           s=replace(s,old,new)
           p.write_text(s)
           PY
+          # Load the actual map JASS and report original parser/initialization errors.
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('core/src/com/etheller/warsmash/parsers/jass/Jass2.java')
+          s=p.read_text()
+          begin=s.index("\tpublic static ConfigEnvironment loadConfig(")
+          end=s.index("\tpublic static JUIEnvironment loadJUI(",begin)
+          cfg=s[begin:end]
+          old="\t\tfor (final String file : files) {\n\t\t\tString jassFilePath = file;"
+          new="\t\tfor (final String file : files) {\n\t\t\tif (file.replace('\\\\', '/').toLowerCase(Locale.US).endsWith(\"war3map.j\")\n\t\t\t\t\t&& dataSource instanceof com.etheller.warsmash.parsers.w3x.War3Map) {\n\t\t\t\tfinal DataSource mapOnly = ((com.etheller.warsmash.parsers.w3x.War3Map) dataSource)\n\t\t\t\t\t\t.getInternalMpqContentsDataSource();\n\t\t\t\tfinal String[] candidates = { \"war3map.j\", \"Scripts\\\\war3map.j\" };\n\t\t\t\tboolean loaded = false;\n\t\t\t\tfor (final String candidate : candidates) {\n\t\t\t\t\tif (mapOnly.has(candidate)) {\n\t\t\t\t\t\treadConfigJassStrict(mapOnly, jassProgramVisitor, candidate);\n\t\t\t\t\t\tloaded = true;\n\t\t\t\t\t\tbreak;\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t\tif (!loaded) throw new IllegalStateException(\"JASS_PROBE original map has no readable war3map.j\");\n\t\t\t\tcontinue;\n\t\t\t}\n\t\t\tString jassFilePath = file;"
+          assert cfg.count(old)==1, old
+          cfg=cfg.replace(old,new,1)
+          old="readJassFile(dataSource, jassProgramVisitor, realPath);"
+          new="readConfigJassStrict(dataSource, jassProgramVisitor, realPath);"
+          assert cfg.count(old)==1, old
+          cfg=cfg.replace(old,new,1)
+          old="readJassFile(dataSource, jassProgramVisitor, jassFilePath);"
+          new="readConfigJassStrict(dataSource, jassProgramVisitor, jassFilePath);"
+          assert cfg.count(old)==1, old
+          cfg=cfg.replace(old,new,1)
+          old="e.printStackTrace();\n\t\t\t\t\t\t\tJassLog.report(e);"
+          new="throw new IllegalStateException(\"JASS_PROBE config script load failed: \" + realPath, e);"
+          assert cfg.count(old)==1, old
+          cfg=cfg.replace(old,new,1)
+          old="JassLog.report(e);\n\t\t\tnew RuntimeException(e);"
+          new="throw new IllegalStateException(\"JASS_PROBE program initialization failed: \" + e, e);"
+          assert cfg.count(old)==1, old
+          cfg=cfg.replace(old,new,1)
+          old="\t\t\t\tfor (final Map.Entry<String, String> pathAndPath : fixedListfile.entrySet()) {"
+          new="\t\t\t\tboolean foundScript = false;\n\t\t\t\tfor (final Map.Entry<String, String> pathAndPath : fixedListfile.entrySet()) {"
+          assert cfg.count(old)==1, old
+          cfg=cfg.replace(old,new,1)
+          old="readConfigJassStrict(dataSource, jassProgramVisitor, realPath);"
+          new="readConfigJassStrict(dataSource, jassProgramVisitor, realPath);\n\t\t\t\t\t\t\tfoundScript = true;"
+          assert cfg.count(old)==1, old
+          cfg=cfg.replace(old,new,1)
+          old="\t\t\t}\n\t\t\telse {\n\t\t\t\treadConfigJassStrict"
+          new="\t\t\t\tif (!foundScript) throw new IllegalStateException(\"JASS_PROBE missing script: \" + file);\n\t\t\t}\n\t\t\telse {\n\t\t\t\treadConfigJassStrict"
+          assert cfg.count(old)==1, old
+          cfg=cfg.replace(old,new,1)
+          old="\t\t\tjassProgramVisitor.initialize();"
+          new="\t\t\tSystem.out.println(\"JASS_PROBE initializing parsed program\");\n\t\t\tjassProgramVisitor.initialize();\n\t\t\tSystem.out.println(\"JASS_PROBE config instruction=\" + jassProgramVisitor.getGlobals().getUserFunctionInstructionPtr(\"config\"));"
+          assert cfg.count(old)==1, old
+          cfg=cfg.replace(old,new,1)
+          helper="\tstatic void readConfigJassStrict(final DataSource dataSource, final JassProgram program, final String path) {\n\t\ttry (InputStream is = dataSource.getResourceAsStream(path)) {\n\t\t\tif (is == null) throw new IOException(\"missing JASS stream\");\n\t\t\tfinal ByteArrayOutputStream bytes = new ByteArrayOutputStream();\n\t\t\tfinal byte[] buffer = new byte[8192];\n\t\t\tint n;\n\t\t\twhile ((n = is.read(buffer)) != -1) {\n\t\t\t\tif (n == 0) throw new IOException(\"zero-byte JASS stream read\");\n\t\t\t\tbytes.write(buffer, 0, n);\n\t\t\t}\n\t\t\tString content = new String(bytes.toByteArray(), StandardCharsets.UTF_8);\n\t\t\tif (content.length() == 0) throw new IOException(\"empty JASS source\");\n\t\t\tif (content.charAt(0) == 0xFEFF) content = content.substring(1);\n\t\t\tif (!content.endsWith(\"\\n\")) content += \"\\n\";\n\t\t\tSystem.out.println(\"JASS_PROBE reading \" + path + \" bytes=\" + bytes.size()\n\t\t\t\t\t+ \" config-marker=\" + content.contains(\"function config\"));\n\t\t\tfinal SmashJassParser parser = new SmashJassParser(new StringReader(content));\n\t\t\tparser.scanAndParse(path, program);\n\t\t\tSystem.out.println(\"JASS_PROBE parsed \" + path);\n\t\t}\n\t\tcatch (final Exception e) {\n\t\t\tthrow new IllegalStateException(\"JASS_PROBE read/parse failed for \" + path + \": \" + e, e);\n\t\t}\n\t}\n\n"
+          p.write_text(s[:begin]+helper+cfg+s[end:])
+          PY
           git diff --stat
           chmod +x gradlew
           ./gradlew --no-daemon :html:buildWeb
@@ -387,9 +470,9 @@ jobs:
             const logs=[];
             const cdp=await page.context().newCDPSession(page);
             await cdp.send('Storage.overrideQuotaForOrigin',{origin:'http://127.0.0.1:8765',quotaSize:8*1024**3});
-            page.on('console',m=>{if(/fatal|exception|error/i.test(m.text())) console.log(m.text().slice(0,2000));});
+            page.on('console',m=>{if(/fatal|exception|error|JASS_PROBE/i.test(m.text())||m.type()==='error') console.log(m.text().slice(0,2000));});
             page.on('requestfailed',r=>logs.push('REQUEST FAILED '+r.url()+' '+JSON.stringify(r.failure())));
-            page.on('console',m=>{if(/error|exception|map|screen|staged|engine/i.test(m.text())) logs.push(m.text().slice(0,2000));});
+            page.on('console',m=>{if(/error|exception|map|screen|staged|engine|JASS_PROBE/i.test(m.text())||m.type()==='error') logs.push(m.text().slice(0,2000));});
             page.on('pageerror',e=>logs.push('PAGE ERROR '+String(e)));
             await page.addInitScript(()=>{
               window.__testEngineEvents=[];
