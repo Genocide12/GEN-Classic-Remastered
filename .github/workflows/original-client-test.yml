@@ -9,7 +9,7 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
     steps:
       - name: Fetch supplied public client mirror via documented pCloud API
         shell: bash
@@ -497,6 +497,86 @@ jobs:
           git diff --stat
           chmod +x gradlew
           ./gradlew --no-daemon :html:buildWeb
+      - name: Native desktop DotA probe (Linux Xvfb, keyboard and mouse)
+        id: native
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y xvfb xauth xdotool mesa-utils libgl1-mesa-dri libopenal1 ffmpeg
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          export LIBGL_ALWAYS_SOFTWARE=1 ALSOFT_DRIVERS=null
+          export NATIVE_OUT="$GITHUB_WORKSPACE/evidence/native"
+          mkdir -p "$NATIVE_OUT"
+          cd "$GITHUB_WORKSPACE/warsmash"
+          python3 - <<'PY'
+          from pathlib import Path
+          import os
+          root=Path(os.environ['RUNNER_TEMP'])/'wc3-data'
+          mpqs={p.name.lower():p for p in root.iterdir() if p.is_file() and p.suffix.lower()=='.mpq'}
+          names=['war3.mpq','war3local.mpq','war3x.mpq','war3xlocal.mpq','war3patch.mpq']
+          assert all(n in mpqs for n in ('war3.mpq','war3x.mpq','war3patch.mpq')), sorted(mpqs)
+          sources=[('MPQ',mpqs[n]) for n in names if n in mpqs]
+          sources += [('Folder',Path.cwd()/'resources'),('Folder',root),('Folder',Path.cwd()/'core'/'assets')]
+          assert sources[-3][1].is_dir(),sources[-3]
+          ini=['[DataSources]','Count='+str(len(sources))]
+          for i,(typ,p) in enumerate(sources):
+              ini += [f'Type{i:02d}={typ}',f'Path{i:02d}="{p}"']
+          ini += ['','[GamingNetwork]','Server=localhost','','[Emulator]','MaxPlayers=16','GameVersion=1','CatchCursor=0','FixFlatFilesTilesetLoading=0','EnableMusic=0','LoadUnitsFromWorldEditData=0','InputHotkeyMode=0']
+          (Path(os.environ['RUNNER_TEMP'])/'gen-native.ini').write_text('\n'.join(ini)+'\n')
+          maps=list((root/'Maps'/'Download').glob('*.w3x'))
+          assert len(maps)==1,maps
+          (Path(os.environ['RUNNER_TEMP'])/'gen-native-map.txt').write_text('Maps/'+ 'Download/'+maps[0].name)
+          print('Desktop map:',maps[0].name,'MPQ layers:',','.join(p.name for t,p in sources if t=='MPQ'))
+          PY
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('desktop/src/com/etheller/warsmash/desktop/DesktopLauncher.java')
+          s=p.read_text()
+          old="\t\tfinal LwjglApplicationConfiguration config = new LwjglApplicationConfiguration();"
+          new="\t\tif (Boolean.getBoolean(\"gen.native.probe\")) {\n\t\t\tcom.etheller.warsmash.viewer5.handlers.w3x.ui.MenuUI.GEN_CLASSIC_OFFLINE_PROBE = true;\n\t\t}\n\t\tfinal LwjglApplicationConfiguration config = new LwjglApplicationConfiguration();"
+          assert s.count(old)==1
+          p.write_text(s.replace(old,new,1))
+          p=Path('core/src/com/etheller/warsmash/WarsmashGdxMapScreen.java')
+          s=p.read_text()
+          old="\t\tthis.viewer.updateAndRender();"
+          new="\t\tthis.viewer.updateAndRender();\n\t\tif (Gdx.graphics.getFrameId() % 60 == 0) {\n\t\t\tSystem.out.println(\"GEN_NATIVE_FRAME fps=\" + Gdx.graphics.getFramesPerSecond());\n\t\t}"
+          assert s.count(old)==1
+          p.write_text(s.replace(old,new,1))
+          PY
+          ./gradlew --no-daemon :desktop:classes 2>&1 | tee "$NATIVE_OUT/compile.log"
+          export JAVA_TOOL_OPTIONS="-Dgen.native.probe=true"
+          xvfb-run -a -s '-screen 0 1280x800x24 +extension GLX +render -noreset' bash -s <<'SH'
+          set -euo pipefail
+          glxinfo -B > "$NATIVE_OUT/renderer.txt"
+          map=$(cat "$RUNNER_TEMP/gen-native-map.txt")
+          ./gradlew --no-daemon :desktop:runGame "-Pargs=-window -nolog -ini $RUNNER_TEMP/gen-native.ini -loadfile $map" > "$NATIVE_OUT/engine.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          capture() { ffmpeg -y -loglevel error -f x11grab -video_size 1280x800 -i "$DISPLAY" -frames:v 1 -threads 1 "$1"; }
+          ready=0
+          for i in $(seq 1 180); do
+            if grep -Eq 'GEN_NATIVE_FRAME fps=[1-9][0-9]*' "$NATIVE_OUT/engine.log"; then ready=1; break; fi
+            if ! kill -0 "$pid" 2>/dev/null; then break; fi
+            sleep 1
+          done
+          capture "$NATIVE_OUT/diagnostic-screen.png" || true
+          test "$ready" = 1 || { tail -n 100 "$NATIVE_OUT/engine.log"; exit 1; }
+          sleep 5
+          if grep -Ei 'Fatal Error|Exception in thread|game JASS scope crashed|Native .+ crashed|Unable to spawn jass thread for function name: main|BUILD FAILED' "$NATIVE_OUT/engine.log"; then exit 1; fi
+          capture "$NATIVE_OUT/map-screen-candidate.png"
+          ffmpeg -y -loglevel error -f x11grab -framerate 8 -video_size 1280x800 -i "$DISPLAY" -t 10 -vf 'scale=960:-1' -threads 1 "$NATIVE_OUT/map-screen-candidate.gif" &
+          recording=$!
+          sleep 2
+          xdotool keydown Right; sleep 1; xdotool keyup Right
+          xdotool keydown Up; sleep 1; xdotool keyup Up
+          wait "$recording"
+          grep 'GEN_NATIVE_FRAME fps=' "$NATIVE_OUT/engine.log" > "$NATIVE_OUT/fps.txt"
+          if ! kill -0 "$pid" 2>/dev/null || grep -Ei 'Fatal Error|Exception in thread|game JASS scope crashed|Native .+ crashed|BUILD FAILED' "$NATIVE_OUT/engine.log"; then exit 1; fi
+          echo 'Native map render candidate captured; hero selection and combat not yet verified.'
+          SH
       - name: Test asset import and actual engine menu boot
         run: |
           mkdir -p "$RUNNER_TEMP/capture"
@@ -589,6 +669,9 @@ jobs:
           frames[0].save(out,save_all=True,append_images=frames[1:],duration=350,loop=0,optimize=False)
           with Image.open(out) as im: print('Verified GIF',out.name,'frames',im.n_frames,'size',out.stat().st_size)
           PY
+      - name: Require native probe success
+        if: always()
+        run: test '${{ steps.native.outcome }}' = success
       - name: Save diagnostic evidence, never game archives
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
