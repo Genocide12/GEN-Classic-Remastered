@@ -484,6 +484,16 @@ jobs:
           assert s.count(old)==1
           p.write_text(s.replace(old,new,1))
           PY
+          # Match the existing caster/buff handling for abilities with no target art.
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('core/src/com/etheller/warsmash/viewer5/handlers/w3x/rendersim/ability/AbilityDataUI.java')
+          s=p.read_text()
+          old="\t\t\t\tfinal String modelPath = targetArtPaths.get(Math.max(0, Math.min(i, targetAttachmentIndexMax)));"
+          new="\t\t\t\tfinal String modelPath = targetArtPaths.isEmpty() ? \"\"\n\t\t\t\t\t\t: targetArtPaths.get(Math.max(0, Math.min(i, targetAttachmentIndexMax)));"
+          assert s.count(old)==1
+          p.write_text(s.replace(old,new,1))
+          PY
           git diff --stat
           chmod +x gradlew
           ./gradlew --no-daemon :html:buildWeb
