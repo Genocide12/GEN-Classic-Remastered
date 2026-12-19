@@ -474,6 +474,16 @@ jobs:
           s=s[:index]+block+s[index:]
           p.write_text(s)
           PY
+          # Empty LightningData texture cells must use the existing default, not a bare backslash.
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('core/src/com/etheller/warsmash/viewer5/handlers/w3x/War3MapViewer.java')
+          s=p.read_text()
+          old="\t\t\tfinal String textureFilePath = element.getField(\"Dir\") + \"\\\\\" + element.getField(\"file\");"
+          new="\t\t\tfinal String textureDir = element.getField(\"Dir\").trim();\n\t\t\tfinal String textureFile = element.getField(\"file\").trim();\n\t\t\tfinal String textureFilePath;\n\t\t\tif (textureFile.isEmpty() && textureDir.isEmpty()) {\n\t\t\t\t// Preserve the existing LightningEffectModel default for unspecified art.\n\t\t\t\ttextureFilePath = \"\";\n\t\t\t\tSystem.out.println(\"GEN_PROBE: lightning \" + key + \" uses default texture (empty Dir/file)\");\n\t\t\t}\n\t\t\telse if (textureFile.isEmpty()) {\n\t\t\t\tthrow new IllegalStateException(\"Lightning \" + key + \" has Dir but no file: \" + textureDir);\n\t\t\t}\n\t\t\telse {\n\t\t\t\ttextureFilePath = textureDir.isEmpty() ? textureFile :\n\t\t\t\t\t\t(textureDir.endsWith(\"\\\\\") ? textureDir : textureDir + \"\\\\\") + textureFile;\n\t\t\t}\n\t\t\tSystem.out.println(\"GEN_PROBE: lightning \" + key + \" texture=\" + textureFilePath);"
+          assert s.count(old)==1
+          p.write_text(s.replace(old,new,1))
+          PY
           git diff --stat
           chmod +x gradlew
           ./gradlew --no-daemon :html:buildWeb
@@ -496,9 +506,9 @@ jobs:
             const logs=[];
             const cdp=await page.context().newCDPSession(page);
             await cdp.send('Storage.overrideQuotaForOrigin',{origin:'http://127.0.0.1:8765',quotaSize:8*1024**3});
-            page.on('console',m=>{if(/fatal|exception|error|JASS_PROBE/i.test(m.text())||m.type()==='error') console.log(m.text().slice(0,2000));});
+            page.on('console',m=>{if(/fatal|exception|error|JASS_PROBE|GEN_PROBE/i.test(m.text())||m.type()==='error') console.log(m.text().slice(0,2000));});
             page.on('requestfailed',r=>logs.push('REQUEST FAILED '+r.url()+' '+JSON.stringify(r.failure())));
-            page.on('console',m=>{if(/error|exception|map|screen|staged|engine|JASS_PROBE/i.test(m.text())||m.type()==='error') logs.push(m.text().slice(0,2000));});
+            page.on('console',m=>{if(/error|exception|map|screen|staged|engine|JASS_PROBE|GEN_PROBE/i.test(m.text())||m.type()==='error') logs.push(m.text().slice(0,2000));});
             page.on('pageerror',e=>logs.push('PAGE ERROR '+String(e)));
             await page.addInitScript(()=>{
               window.__testEngineEvents=[];
