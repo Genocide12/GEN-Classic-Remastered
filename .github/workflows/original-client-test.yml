@@ -497,14 +497,14 @@ jobs:
           git diff --stat
           chmod +x gradlew
           ./gradlew --no-daemon :html:buildWeb
-      - name: Native desktop DotA probe (Linux Xvfb, keyboard and mouse)
+      - name: Native desktop DotA probe (Linux Xorg dummy display, keyboard and mouse)
         id: native
         continue-on-error: true
         shell: bash
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y xvfb xauth xdotool mesa-utils libgl1-mesa-dri libopenal1 ffmpeg
+          sudo apt-get install -y xserver-xorg-core xserver-xorg-video-dummy x11-xserver-utils x11-utils xauth xdotool mesa-utils libgl1-mesa-dri libopenal1 ffmpeg
           export JAVA_HOME="$JAVA_HOME_17_X64"
           export PATH="$JAVA_HOME/bin:$PATH"
           export LIBGL_ALWAYS_SOFTWARE=1 ALSOFT_DRIVERS=null
@@ -548,7 +548,51 @@ jobs:
           PY
           ./gradlew --no-daemon :desktop:classes 2>&1 | tee "$NATIVE_OUT/compile.log"
           export JAVA_TOOL_OPTIONS="-Dgen.native.probe=true"
-          xvfb-run -a -s '-screen 0 1280x800x24 +extension GLX +render -noreset' bash -s <<'SH'
+          # Legacy LWJGL 2 expects a real RandR output with a valid refresh rate.
+          cat > "$RUNNER_TEMP/gen-xorg.conf" <<'XORG'
+          Section "Device"
+            Identifier "VirtualGPU"
+            Driver "dummy"
+            VideoRam 256000
+          EndSection
+          Section "Monitor"
+            Identifier "VirtualMonitor"
+            HorizSync 30-90
+            VertRefresh 50-75
+            Modeline "1280x800" 83.50 1280 1352 1480 1680 800 803 809 831 -HSync +VSync
+          EndSection
+          Section "Screen"
+            Identifier "VirtualScreen"
+            Device "VirtualGPU"
+            Monitor "VirtualMonitor"
+            DefaultDepth 24
+            SubSection "Display"
+              Depth 24
+              Modes "1280x800"
+              Virtual 1280 800
+            EndSubSection
+          EndSection
+          Section "ServerLayout"
+            Identifier "VirtualLayout"
+            Screen "VirtualScreen"
+          EndSection
+          XORG
+          export DISPLAY=:92
+          export XAUTHORITY="$RUNNER_TEMP/gen-xauth"
+          touch "$XAUTHORITY"
+          xauth -f "$XAUTHORITY" add "$DISPLAY" MIT-MAGIC-COOKIE-1 "$(mcookie)"
+          sudo Xorg "$DISPLAY" -config "$RUNNER_TEMP/gen-xorg.conf" -auth "$XAUTHORITY" -nolisten tcp -noreset -logfile "$NATIVE_OUT/xorg.log" > "$NATIVE_OUT/xorg-console.log" 2>&1 &
+          xpid=$!
+          trap 'sudo kill "$xpid" 2>/dev/null || true' EXIT
+          for i in $(seq 1 30); do
+            if xdpyinfo >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          xdpyinfo > "$NATIVE_OUT/display.txt"
+          xrandr --query > "$NATIVE_OUT/xrandr.txt"
+          cat "$NATIVE_OUT/xrandr.txt"
+          xrandr --query | grep -Eq '1280x800.*[5-7][0-9]\.[0-9]+'
+          bash -s <<'SH'
           set -euo pipefail
           glxinfo -B > "$NATIVE_OUT/renderer.txt"
           map=$(cat "$RUNNER_TEMP/gen-native-map.txt")
