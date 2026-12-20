@@ -582,6 +582,34 @@ jobs:
           anchor='final int[] blendModes = FilterMode'
           assert s.count(anchor)==1
           p.write_text(s.replace(anchor,"if (row.get(\"BlendMode\") == null) System.err.println(\"GEN_EVENT_DATA id=\" + this.id + \" type=\" + this.type + \" row=\" + row);\n\t\t\t\t"+anchor,1))
+          # Read sparse ability tables as overlays instead of discarding all lower-layer rows.
+          p=Path('core/src/com/etheller/warsmash/datasources/CompoundDataSource.java')
+          s=p.read_text()
+          old='\tMap<String, File> cache = new HashMap<>();'
+          assert s.count(old)==1
+          p.write_text(s.replace(old,"\t// Return actual layers from lowest to highest priority, preserving the\n\t// final occurrence of a source that is also present in a nested composite.\n\tpublic List<DataSource> getOrderedResourceLayers() {\n\t\tfinal List<DataSource> ordered = new ArrayList<>();\n\t\tcollectLayers(ordered);\n\t\treturn ordered;\n\t}\n\n\tprivate void collectLayers(final List<DataSource> ordered) {\n\t\tfor (final DataSource source : this.mpqList) {\n\t\t\tif (source instanceof CompoundDataSource) {\n\t\t\t\t((CompoundDataSource) source).collectLayers(ordered);\n\t\t\t}\n\t\t\telse {\n\t\t\t\tfor (int i = ordered.size() - 1; i >= 0; i--) {\n\t\t\t\t\tif (ordered.get(i) == source) ordered.remove(i);\n\t\t\t\t}\n\t\t\t\tordered.add(source);\n\t\t\t}\n\t\t}\n\t}\n\n"+old,1))
+          p=Path('core/src/com/etheller/warsmash/units/DataTable.java')
+          s=p.read_text()
+          old='\t@Override\n\tpublic Element get(final String id)'
+          assert s.count(old)==1
+          s=s.replace(old,"\t// Object tables in optimized maps may omit base rows and fields. Overlay\n\t// explicitly supplied cells, leaving omitted cells from lower layers intact.\n\tpublic void readSLKLayers(final com.etheller.warsmash.datasources.DataSource source,\n\t\t\tfinal String path) throws IOException {\n\t\tfinal java.util.List<com.etheller.warsmash.datasources.DataSource> layers =\n\t\t\t\tsource instanceof com.etheller.warsmash.datasources.CompoundDataSource\n\t\t\t\t? ((com.etheller.warsmash.datasources.CompoundDataSource) source).getOrderedResourceLayers()\n\t\t\t\t: java.util.Collections.singletonList(source);\n\t\tfor (final com.etheller.warsmash.datasources.DataSource layer : layers) {\n\t\t\ttry (InputStream input = layer.getResourceAsStream(path)) {\n\t\t\t\tif (input != null) {\n\t\t\t\t\treadSLK(input);\n\t\t\t\t}\n\t\t\t}\n\t\t}\n\t}\n\n"+old,1)
+          old='final String value = cell.getValue();'
+          assert s.count(old)==1
+          s=s.replace(old,old+'\n\t\t\t\tunit.clearFieldList("", field);',1)
+          p.write_text(s)
+          p=Path('core/src/com/etheller/warsmash/units/StandardObjectData.java')
+          s=p.read_text()
+          old='abilityData.readSLK(this.source.getResourceAsStream("Units\\\\AbilityData.slk"));'
+          assert s.count(old)==1
+          p.write_text(s.replace(old,'abilityData.readSLKLayers(this.source, "Units\\\\AbilityData.slk");',1))
+          p=Path('desktop/src/com/etheller/warsmash/desktop/GenSlkSelfTest.java')
+          s=p.read_text()
+          old='GenMappedSlkSelfTest.run();'
+          assert s.count(old)==1
+          p.write_text(s.replace(old,old+'\n        GenAbilityLayerSelfTest.run();',1))
+          p=Path('desktop/src/com/etheller/warsmash/desktop/GenAbilityLayerSelfTest.java')
+          assert not p.exists()
+          p.write_text("package com.etheller.warsmash.desktop;\nimport java.nio.file.Files;\nimport java.nio.file.Path;\nimport java.nio.charset.StandardCharsets;\nimport java.util.Arrays;\nimport com.etheller.warsmash.datasources.*;\nimport com.etheller.warsmash.units.DataTable;\nimport com.etheller.warsmash.util.StringBundle;\npublic final class GenAbilityLayerSelfTest {\n    private static void write(Path path, String content) throws Exception {\n        Files.write(path, content.getBytes(StandardCharsets.UTF_8));\n        path.toFile().deleteOnExit();\n    }\n    private static void require(boolean value, String message) {\n        if (!value) throw new AssertionError(message);\n    }\n    public static void run() throws Exception {\n        Path base = Files.createTempDirectory(\"gen-ability-base\");\n        Path map = Files.createTempDirectory(\"gen-ability-map\");\n        base.toFile().deleteOnExit();\n        map.toFile().deleteOnExit();\n        String header = \"ID;PWXL;N;E\\nC;Y1;X1;K\\\"alias\\\"\\nC;X2;K\\\"code\\\"\\nC;X3;K\\\"DataA1\\\"\\nC;X4;K\\\"DataB1\\\"\\n\";\n        write(base.resolve(\"AbilityData.slk\"), header + \"C;Y2;X1;K\\\"AOae\\\"\\nC;X2;K\\\"AOae\\\"\\nC;X3;K0.2\\nC;X4;K0.15\\nE\\n\");\n        write(map.resolve(\"AbilityData.slk\"), header + \"C;Y2;X1;K\\\"A27V\\\"\\nC;X2;K\\\"AOae\\\"\\nC;X3;K0.4\\nC;Y3;X1;K\\\"AOae\\\"\\nC;X3;K0.3\\nE\\n\");\n        DataSource b = new FolderDataSource(base);\n        DataSource m = new FolderDataSource(map);\n        DataSource source = new CompoundDataSource(Arrays.asList(new CompoundDataSource(Arrays.asList(b,m)),m));\n        DataTable abilities = new DataTable(StringBundle.EMPTY);\n        abilities.readSLKLayers(source, \"AbilityData.slk\");\n        abilities.inheritFrom(\"A27V\", \"AOae\");\n        require(\"0.3\".equals(abilities.get(\"AOae\").getField(\"DataA1\")), \"map override lost\");\n        require(\"0.4\".equals(abilities.get(\"A27V\").getField(\"DataA1\")), \"child override lost\");\n        require(\"0.15\".equals(abilities.get(\"A27V\").getField(\"DataB1\")), \"base parameter not inherited\");\n        require(\"AOae\".equals(abilities.get(\"A27V\").getField(\"code\")), \"base code changed\");\n        System.out.println(\"GEN_ABILITY_LAYER_SELF_TEST PASS\");\n    }\n}\n")
           p=Path('desktop/build.gradle')
           with p.open('a') as f: f.write("\n\ntask genSlkSelfTest(type: JavaExec, dependsOn: classes) {\n    mainClass = 'com.etheller.warsmash.desktop.GenSlkSelfTest'\n    classpath = sourceSets.main.runtimeClasspath\n}\n")
           PY
