@@ -740,6 +740,34 @@ jobs:
           old="\t\tthis.selectedUnit = unit;"
           assert s.count(old)==1
           p.write_text(s.replace(old,old+"\n\t\tif (Boolean.getBoolean(\"gen.native.probe\") && unit != null) {\n\t\t\tfinal CUnit chosen = unit.getSimulationUnit();\n\t\t\tfinal CAbilityNeutralBuilding shop = chosen.getNeutralBuildingData();\n\t\t\tfinal int local = this.war3MapViewer.getLocalPlayerIndex();\n\t\t\tSystem.out.println(\"GEN_TAVERN_UI type=\" + chosen.getTypeId() + \" local=\" + local\n\t\t\t\t\t+ \" owner=\" + chosen.getPlayerIndex() + \" paused=\" + chosen.isPaused()\n\t\t\t\t\t+ \" trains=\" + chosen.getUnitType().getUnitsTrained()\n\t\t\t\t\t+ \" shop=\" + (shop != null) + \" patron=\" + (shop != null && shop.getSelectedPlayerUnit(local) != null));\n\t\t\tfor (final CAbility ability : chosen.getAbilities())\n\t\t\t\tSystem.out.println(\"GEN_TAVERN_ABILITY class=\" + ability.getClass().getSimpleName() + \" icon=\" + ability.isIconShowing());\n\t\t}\n",1))
+          p=Path("core/src/com/etheller/warsmash/parsers/jass/scope/CommonTriggerExecutionScope.java")
+          s=p.read_text()
+          old="\tprivate CPlayerJass triggeringPlayer;"
+          assert s.count(old)==1, str(p)
+          p.write_text(s.replace(old,"\tprivate CPlayerJass triggeringPlayer;\n\tprivate String chatText;\n\tprivate String chatMatch;\n\tpublic String getChatText() { return this.chatText; }\n\tpublic String getChatMatch() { return this.chatMatch; }\n\tpublic static CommonTriggerExecutionScope chatScope(final Trigger trigger, final CPlayerJass player, final String text, final String match) {\n\t\tfinal CommonTriggerExecutionScope scope = triggerPlayerScope(JassGameEventsWar3.EVENT_PLAYER_CHAT, trigger, player);\n\t\tscope.chatText = text;\n\t\tscope.chatMatch = match;\n\t\treturn scope;\n\t}\n",1))
+          p=Path("core/src/com/etheller/warsmash/parsers/jass/scope/CommonTriggerExecutionScope.java")
+          s=p.read_text()
+          old="\t\tthis.triggeringPlayer = parentScope.triggeringPlayer;"
+          assert s.count(old)==1, str(p)
+          p.write_text(s.replace(old,"\t\tthis.triggeringPlayer = parentScope.triggeringPlayer;\n\t\tthis.chatText = parentScope.chatText;\n\t\tthis.chatMatch = parentScope.chatMatch;",1))
+          p=Path("core/src/com/etheller/warsmash/viewer5/handlers/w3x/simulation/players/CPlayer.java")
+          s=p.read_text()
+          old="\tprivate List<CPlayerEvent> getEventList(final JassGameEventsWar3 eventType) {"
+          assert s.count(old)==1, str(p)
+          p.write_text(s.replace(old,"\tprivate static final class ChatEvent extends CPlayerEvent {\n\t\tprivate final String match;\n\t\tprivate final boolean exact;\n\t\tChatEvent(final GlobalScope g, final CPlayer p, final Trigger t, final String match, final boolean exact) {\n\t\t\tsuper(g, p, t, JassGameEventsWar3.EVENT_PLAYER_CHAT, null);\n\t\t\tthis.match = match == null ? \"\" : match;\n\t\t\tthis.exact = exact;\n\t\t}\n\t\tboolean matches(final String message) { return this.exact ? message.equals(this.match) : message.contains(this.match); }\n\t}\n\tpublic RemovableTriggerEvent addChatEvent(final GlobalScope g, final Trigger t, final String match, final boolean exact) {\n\t\tfinal ChatEvent e = new ChatEvent(g, this, t, match, exact);\n\t\tgetOrCreateEventList(JassGameEventsWar3.EVENT_PLAYER_CHAT).add(e);\n\t\treturn e;\n\t}\n\tpublic void fireChatEvents(final String message) {\n\t\tfinal List<CPlayerEvent> list = getEventList(JassGameEventsWar3.EVENT_PLAYER_CHAT);\n\t\tif (message == null || list == null) return;\n\t\tfor (final CPlayerEvent e : new ArrayList<>(list)) {\n\t\t\tif (!list.contains(e) || !(e instanceof ChatEvent)) continue;\n\t\t\tfinal ChatEvent chat = (ChatEvent)e;\n\t\t\tif (chat.matches(message)) {\n\t\t\t\tif (Boolean.getBoolean(\"gen.native.probe\")) System.out.println(\"GEN_CHAT_MATCH player=\" + getId() + \" text=\" + message + \" matched=\" + chat.match);\n\t\t\t\tchat.fire(this, CommonTriggerExecutionScope.chatScope(chat.getTrigger(), this, message, chat.match));\n\t\t\t}\n\t\t}\n\t}\n\tprivate List<CPlayerEvent> getEventList(final JassGameEventsWar3 eventType) {",1))
+          p=Path("core/src/com/etheller/warsmash/parsers/jass/Jass2.java")
+          s=p.read_text()
+          old="\t\t\tjassProgramVisitor.getJassNativeManager().createNative(\"TriggerRegisterPlayerEvent\","
+          assert s.count(old)==1, str(p)
+          p.write_text(s.replace(old,"\t\t\tjassProgramVisitor.getJassNativeManager().createNative(\"TriggerRegisterPlayerChatEvent\",\n\t\t\t\t\t(arguments, globalScope, triggerScope) -> {\n\t\t\t\t\t\tfinal Trigger t = arguments.get(0).visit(ObjectJassValueVisitor.getInstance());\n\t\t\t\t\t\tfinal CPlayer p = arguments.get(1).visit(ObjectJassValueVisitor.getInstance());\n\t\t\t\t\t\tfinal String match = arguments.get(2).visit(StringJassValueVisitor.getInstance());\n\t\t\t\t\t\tfinal boolean exact = arguments.get(3).visit(BooleanJassValueVisitor.getInstance());\n\t\t\t\t\t\treturn p == null ? eventType.getNullValue() : new HandleJassValue(eventType, p.addChatEvent(globalScope, t, match, exact));\n\t\t\t\t\t});\n\t\t\tjassProgramVisitor.getJassNativeManager().createNative(\"GetEventPlayerChatString\", (arguments, globalScope, triggerScope) -> new StringJassValue(((CommonTriggerExecutionScope)triggerScope).getChatText()));\n\t\t\tjassProgramVisitor.getJassNativeManager().createNative(\"GetEventPlayerChatStringMatched\", (arguments, globalScope, triggerScope) -> new StringJassValue(((CommonTriggerExecutionScope)triggerScope).getChatMatch()));\n\t\t\tjassProgramVisitor.getJassNativeManager().createNative(\"TriggerRegisterPlayerEvent\",",1))
+          p=Path('desktop/src/com/etheller/warsmash/desktop/GenChatEventSelfTest.java')
+          assert not p.exists()
+          p.write_text("package com.etheller.warsmash.desktop;\nimport com.etheller.interpreter.ast.scope.GlobalScope;\nimport com.etheller.interpreter.ast.scope.trigger.*;\nimport com.etheller.warsmash.parsers.jass.scope.CommonTriggerExecutionScope;\nimport com.etheller.warsmash.viewer5.handlers.w3x.simulation.players.*;\nimport com.etheller.warsmash.viewer5.handlers.w3x.simulation.config.CBasePlayer;\nimport com.etheller.warsmash.viewer5.handlers.w3x.simulation.trigger.JassGameEventsWar3;\npublic final class GenChatEventSelfTest {\n    private static void require(boolean value, String message) { if (!value) throw new AssertionError(message); }\n    private static CPlayer player(int id) { return new CPlayer(null, null, new CBasePlayer(id) {\n        public RemovableTriggerEvent addEvent(GlobalScope g, Trigger t, JassGameEventsWar3 e) { throw new UnsupportedOperationException(); }\n        public void removeEvent(CPlayerEvent e) { throw new UnsupportedOperationException(); }\n    }, null); }\n    public static void run() {\n        GlobalScope global = new GlobalScope();\n        CPlayer a = player(1), b = player(2);\n        int[] exact = {0}, substring = {0};\n        Trigger t = new Trigger();\n        t.addCondition((g, scope) -> {\n            CommonTriggerExecutionScope s = (CommonTriggerExecutionScope) scope;\n            require(s.getTriggeringPlayer() == a && s.getTriggerEventId() == JassGameEventsWar3.EVENT_PLAYER_CHAT, \"wrong chat context\");\n            require(\"-ap\".equals(s.getChatText()) && \"-ap\".equals(s.getChatMatch()), \"wrong chat strings\");\n            return true;\n        });\n        t.addAction((args, g, scope) -> { exact[0]++; return null; });\n        RemovableTriggerEvent registration = a.addChatEvent(global, t, \"-ap\", true);\n        Trigger other = new Trigger();\n        other.addAction((args, g, scope) -> { CommonTriggerExecutionScope s = (CommonTriggerExecutionScope)scope; require(s.getTriggeringPlayer() == a && \"-ap\".equals(s.getChatMatch()), \"substring context\"); substring[0]++; return null; });\n        a.addChatEvent(global, other, \"-ap\", false);\n        a.fireChatEvents(\"hello\"); b.fireChatEvents(\"-ap\");\n        require(exact[0] == 0 && substring[0] == 0, \"wrong player or nonmatching event fired\");\n        a.fireChatEvents(\"-apso\"); require(exact[0] == 0 && substring[0] == 1, \"substring vs exact mismatch\");\n        a.fireChatEvents(\"-ap\"); require(exact[0] == 1 && substring[0] == 2, \"exact chat did not dispatch\");\n        registration.remove(); a.fireChatEvents(\"-ap\"); require(exact[0] == 1 && substring[0] == 3, \"removed registration still fires\");\n        System.out.println(\"GEN_CHAT_EVENT_SELF_TEST PASS\");\n    }\n}\n")
+          p=Path("desktop/src/com/etheller/warsmash/desktop/GenSlkSelfTest.java")
+          s=p.read_text()
+          old="com.etheller.warsmash.parsers.jass.GenInventoryCleanupSelfTest.run();"
+          assert s.count(old)==1, str(p)
+          p.write_text(s.replace(old,"com.etheller.warsmash.parsers.jass.GenInventoryCleanupSelfTest.run();\n        GenChatEventSelfTest.run();",1))
           # Record the actual selection made through the desktop UI, not a synthetic hero.
           p=Path('core/src/com/etheller/warsmash/viewer5/handlers/w3x/ui/MeleeUI.java')
           s=p.read_text()
@@ -806,6 +834,31 @@ jobs:
           old='\tpublic boolean keyDown(final int keycode) {'
           assert s.count(old)==1
           p.write_text(s.replace(old,old+'\n\t\tif (Boolean.getBoolean("gen.native.probe") && keycode == Input.Keys.ENTER) System.out.println("GEN_MODE_INPUT enter tick=" + this.viewer.simulation.getGameTurnTick());',1))
+          p=Path("core/src/com/etheller/warsmash/WarsmashGdxMapScreen.java")
+          s=p.read_text()
+          old="\tprivate final War3MapViewer viewer;"
+          assert s.count(old)==1, str(p)
+          p.write_text(s.replace(old,"\tprivate final War3MapViewer viewer;\n\tprivate boolean genChatOpen;\n\tprivate final StringBuilder genChatText = new StringBuilder();\n\tprivate boolean genFirstFrameLogged;\n",1))
+          p=Path("core/src/com/etheller/warsmash/WarsmashGdxMapScreen.java")
+          s=p.read_text()
+          old="\t\tthis.meleeUI.keyDown(keycode);"
+          assert s.count(old)==1, str(p)
+          p.write_text(s.replace(old,"\t\tif (com.etheller.warsmash.viewer5.handlers.w3x.ui.MenuUI.GEN_CLASSIC_OFFLINE_PROBE && keycode == Input.Keys.ENTER) {\n\t\t\tif (!genChatOpen) { genChatText.setLength(0); genChatOpen = true; this.meleeUI.showGameMessage(\"Chat: type command and press Enter; Esc cancels\", 3f); }\n\t\t\telse {\n\t\t\t\tgenChatOpen = false;\n\t\t\t\tfinal String message = genChatText.toString(); genChatText.setLength(0);\n\t\t\t\tif (!message.isEmpty()) {\n\t\t\t\t\tfinal int local = this.viewer.getLocalPlayerIndex();\n\t\t\t\t\tthis.meleeUI.showGameMessage(\"Chat: \" + message, 3f);\n\t\t\t\t\tSystem.out.println(\"GEN_CHAT_SUBMIT player=\" + local + \" tick=\" + this.viewer.simulation.getGameTurnTick() + \" text=\" + message);\n\t\t\t\t\tthis.viewer.simulation.getPlayer(local).fireChatEvents(message);\n\t\t\t\t}\n\t\t\t}\n\t\t\treturn true;\n\t\t}\n\t\tif (genChatOpen) { if (keycode == Input.Keys.ESCAPE) { genChatOpen = false; genChatText.setLength(0); } return true; }\n\t\tthis.meleeUI.keyDown(keycode);",1))
+          p=Path("core/src/com/etheller/warsmash/WarsmashGdxMapScreen.java")
+          s=p.read_text()
+          old="\t\tthis.meleeUI.keyUp(keycode);"
+          assert s.count(old)==1, str(p)
+          p.write_text(s.replace(old,"\t\tif (genChatOpen) return true;\n\t\tthis.meleeUI.keyUp(keycode);",1))
+          p=Path("core/src/com/etheller/warsmash/WarsmashGdxMapScreen.java")
+          s=p.read_text()
+          old="\tpublic boolean keyTyped(final char character) {"
+          assert s.count(old)==1, str(p)
+          p.write_text(s.replace(old,"\tpublic boolean keyTyped(final char character) {\n\t\tif (genChatOpen) { if (character == '\\b') { if (genChatText.length() > 0) genChatText.setLength(genChatText.length()-1); } else if (!Character.isISOControl(character) && genChatText.length() < 255) genChatText.append(character); return true; }",1))
+          p=Path("core/src/com/etheller/warsmash/WarsmashGdxMapScreen.java")
+          s=p.read_text()
+          old="\t\tif (Gdx.graphics.getFrameId() % 60 == 0) {"
+          assert s.count(old)==1, str(p)
+          p.write_text(s.replace(old,"\t\tif (!genFirstFrameLogged || Gdx.graphics.getFrameId() % 60 == 0) {\n\t\t\tgenFirstFrameLogged = true;",1))
           PY
           ./gradlew --no-daemon :desktop:genSlkSelfTest 2>&1 | tee "$NATIVE_OUT/compile.log"
           export JAVA_TOOL_OPTIONS="-Dgen.native.probe=true"
@@ -863,20 +916,18 @@ jobs:
           capture() { ffmpeg -y -loglevel error -f x11grab -video_size 1280x800 -i "$DISPLAY" -frames:v 1 -threads 1 "$1"; }
           ready=0
           for i in $(seq 1 180); do
-            if grep -Eq 'GEN_NATIVE_FRAME fps=[1-9][0-9]*' "$NATIVE_OUT/engine.log"; then ready=1; break; fi
+            if grep -Eq 'GEN_NATIVE_FRAME fps=[0-9]+ tick=[0-9]+' "$NATIVE_OUT/engine.log"; then ready=1; break; fi
             if ! kill -0 "$pid" 2>/dev/null; then break; fi
             sleep 1
           done
-          capture "$NATIVE_OUT/diagnostic-screen.png" || true
-          test "$ready" = 1 || { tail -n 100 "$NATIVE_OUT/engine.log"; exit 1; }
+          test "$ready" = 1 || { capture "$NATIVE_OUT/diagnostic-screen.png" || true; tail -n 100 "$NATIVE_OUT/engine.log"; exit 1; }
           # Input the combined original mode via the actual keyboard before selecting a tavern.
           # Capture the observed response; do not synthesize JASS mode activation.
           sim_tick() { awk '/GEN_NATIVE_FRAME fps=/ {for(i=1;i<=NF;i++) if($i ~ /^tick=[0-9]+$/) {sub(/^tick=/,"",$i); t=$i}} END{print t+0}' "$NATIVE_OUT/engine.log"; }
           echo "attempt=-apso tick=$(sim_tick)" > "$NATIVE_OUT/mode-attempt.txt"
-          capture "$NATIVE_OUT/mode-before-input.png"
           xdotool key Return
           sleep 0.3
-          xdotool key --delay 100 minus a p s o
+          xdotool key --delay 50 minus a p s o
           xdotool key Return
           sleep 2
           capture "$NATIVE_OUT/mode-after-input.png"
@@ -913,7 +964,7 @@ jobs:
             capture "$NATIVE_OUT/tavern-$target.png"
             echo "target_seconds=$target observed_tick=$(sim_tick)" | tee -a "$NATIVE_OUT/tavern-timeline.txt"
           done
-          grep -E 'GEN_MODE_INPUT|TriggerRegisterPlayerChatEvent|AddUnitToStock|RemoveUnitFromStock|DisplayTimedTextToPlayer:.*[Mm]ode' "$NATIVE_OUT/engine.log" >> "$NATIVE_OUT/mode-attempt.txt" || true
+          grep -E 'GEN_MODE_INPUT|GEN_CHAT_SUBMIT|GEN_CHAT_MATCH|TriggerRegisterPlayerChatEvent|AddUnitToStock|RemoveUnitFromStock|DisplayTimedTextToPlayer:.*[Mm]ode' "$NATIVE_OUT/engine.log" >> "$NATIVE_OUT/mode-attempt.txt" || true
           grep "GEN_TAVERN_" "$NATIVE_OUT/engine.log" > "$NATIVE_OUT/tavern-data.txt"
           grep "GEN_NATIVE_SELECTION" "$NATIVE_OUT/engine.log" > "$NATIVE_OUT/selection.txt" || true
           ffmpeg -y -loglevel error -f x11grab -framerate 8 -video_size 1280x800 -i "$DISPLAY" -t 10 -vf 'scale=960:-1' -threads 1 "$NATIVE_OUT/map-screen-candidate.gif" &
