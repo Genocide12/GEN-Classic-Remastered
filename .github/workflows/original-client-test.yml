@@ -630,6 +630,28 @@ jobs:
           p=Path('desktop/src/com/etheller/warsmash/desktop/GenHashtableSelfTest.java')
           assert not p.exists()
           p.write_text("package com.etheller.warsmash.desktop;\nimport com.etheller.interpreter.ast.value.*;\nimport com.etheller.warsmash.viewer5.handlers.w3x.simulation.util.CHashtable;\npublic final class GenHashtableSelfTest {\n    private static void require(boolean value, String message) {\n        if (!value) throw new AssertionError(message);\n    }\n    public static void run() {\n        CHashtable table = new CHashtable();\n        IntegerJassValue integer = IntegerJassValue.of(42);\n        BooleanJassValue bool = BooleanJassValue.TRUE;\n        RealJassValue real = RealJassValue.of(2.5);\n        table.save(1,2,integer);\n        table.save(1,2,bool);\n        table.save(1,2,real);\n        require(table.load(1,2,JassType.INTEGER)==integer,\"integer overwritten by another type\");\n        require(table.load(1,2,JassType.BOOLEAN)==bool,\"boolean overwritten by another type\");\n        require(table.load(1,2,JassType.REAL)==real,\"real overwritten by another type\");\n        require(table.load(1,2,JassType.STRING)==null,\"missing type must not return another type\");\n        require(table.load(2,1,JassType.INTEGER)==null,\"parent and child keys mixed\");\n        System.out.println(\"GEN_HASHTABLE_SELF_TEST PASS\");\n    }\n}\n")
+          # DotA 6.83d DBO reads GetItemPlayer(UnitItemInSlot(...)) on empty slots.
+          p=Path('core/src/com/etheller/warsmash/parsers/jass/Jass2.java')
+          s=p.read_text()
+          begin=s.index('createNative("GetItemPlayer",')
+          end=s.index('createNative("GetItemTypeId",',begin)
+          block=s[begin:end]
+          old="\t\t\t\t\t\tfinal CItem whichItem = arguments.get(0).visit(ObjectJassValueVisitor.getInstance());\n\t\t\t\t\t\tif (whichItem == null) {\n\t\t\t\t\t\t\treturn IntegerJassValue.of(0);\n\t\t\t\t\t\t}\n\t\t\t\t\t\tfinal CUnit containedUnit = whichItem.getContainedUnit();\n\t\t\t\t\t\tif (containedUnit != null) {\n\t\t\t\t\t\t\treturn new HandleJassValue(playerType,\n\t\t\t\t\t\t\t\t\tthis.simulation.getPlayer(containedUnit.getPlayerIndex()));\n\t\t\t\t\t\t}\n\t\t\t\t\t\treturn playerType.getNullValue();"
+          assert block.count(old)==1
+          new="\t\t\t\t\t\tfinal CItem whichItem = arguments.get(0).visit(ObjectJassValueVisitor.getInstance());\n\t\t\t\t\t\treturn getItemPlayerValue(whichItem, this.simulation, playerType);"
+          s=s[:begin]+block.replace(old,new,1)+s[end:]
+          old='public class Jass2 {\n'
+          assert s.count(old)==1
+          p.write_text(s.replace(old,old+"\t// GetItemPlayer must return a player handle even for an empty inventory slot.\n\tstatic HandleJassValue getItemPlayerValue(final CItem item, final CSimulation simulation,\n\t\t\tfinal HandleJassType playerType) {\n\t\tif (item == null) return playerType.getNullValue();\n\t\tfinal CUnit containedUnit = item.getContainedUnit();\n\t\treturn containedUnit == null ? playerType.getNullValue()\n\t\t\t\t: new HandleJassValue(playerType, simulation.getPlayer(containedUnit.getPlayerIndex()));\n\t}\n",1))
+          p=Path('desktop/src/com/etheller/warsmash/parsers/jass/GenItemPlayerSelfTest.java')
+          assert not p.exists()
+          p.parent.mkdir(parents=True,exist_ok=True)
+          p.write_text("package com.etheller.warsmash.parsers.jass;\nimport com.etheller.interpreter.ast.value.HandleJassType;\nimport com.etheller.interpreter.ast.value.HandleJassValue;\nimport com.etheller.interpreter.ast.value.visitor.JassTypeGettingValueVisitor;\npublic final class GenItemPlayerSelfTest {\n    public static void run() {\n        HandleJassType handle = new HandleJassType(null, \"handle\");\n        HandleJassType player = new HandleJassType(handle, \"player\");\n        HandleJassValue result = Jass2.getItemPlayerValue(null, null, player);\n        if (result == null || result.getJavaValue() != null\n                || !player.isAssignableFrom(result.visit(JassTypeGettingValueVisitor.getInstance()))) {\n            throw new AssertionError(\"GetItemPlayer(null) must return a typed null player\");\n        }\n        System.out.println(\"GEN_ITEM_PLAYER_SELF_TEST PASS\");\n    }\n}\n")
+          p=Path('desktop/src/com/etheller/warsmash/desktop/GenSlkSelfTest.java')
+          s=p.read_text()
+          old='GenHashtableSelfTest.run();'
+          assert s.count(old)==1
+          p.write_text(s.replace(old,old+'\n        com.etheller.warsmash.parsers.jass.GenItemPlayerSelfTest.run();',1))
           p=Path('desktop/build.gradle')
           with p.open('a') as f: f.write("\n\ntask genSlkSelfTest(type: JavaExec, dependsOn: classes) {\n    mainClass = 'com.etheller.warsmash.desktop.GenSlkSelfTest'\n    classpath = sourceSets.main.runtimeClasspath\n}\n")
           PY
