@@ -168,7 +168,8 @@ async function connect(){
  }catch{stop('Не удалось загрузить PeerJS. Проверь доступ к сети.')}
 }
 $('connect').onclick=connect;$('leave').onclick=()=>{if(topic)location.replace(location.pathname);stop('Вы вышли из комнаты')};
-$('share').onclick=async()=>{const link=location.href.split('#')[0]+'#r='+room;$('invite').value=link;
- try{await navigator.clipboard.writeText(link);log('Ссылка скопирована')}catch{$('invite').hidden=false;$('invite').select();log('Скопируй выделенную ссылку')}}
+$('share').onclick=async()=>{const link=location.href.split('#')[0]+'#r='+room;$('invite').value=link;$('invite').hidden=false;$('invite').select();
+ try{await navigator.clipboard.writeText(link);log('Ссылка для друзей · по клику на поле можно скопировать вручную')}catch{$('invite').hidden=false;$('invite').select();log('Скопируй выделенную ссылку')}}
+$('invite').onclick=()=>$('invite').select();$('invite').onblur=()=>{$('invite').hidden=true};
 draw();log(topic?'Введи ник и войди по приглашению.':'Укажи ник, размер команд и режим.')
 </script></body></html>
