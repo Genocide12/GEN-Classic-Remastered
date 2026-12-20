@@ -667,6 +667,33 @@ jobs:
           old='com.etheller.warsmash.parsers.jass.GenItemPlayerSelfTest.run();'
           assert s.count(old)==1
           p.write_text(s.replace(old,old+'\n        GenPlayerHandleSelfTest.run();',1))
+          # Preserve event identity and actual timer when dispatching timer triggers.
+          p=Path('core/src/com/etheller/warsmash/parsers/jass/scope/CommonTriggerExecutionScope.java')
+          s=p.read_text()
+          old='\tpublic static CommonTriggerExecutionScope unitEnterRegionScope('
+          assert s.count(old)==1
+          p.write_text(s.replace(old,"\tpublic static CommonTriggerExecutionScope timerEventScope(final Trigger trigger, final CTimer timer) {\n\t\tfinal CommonTriggerExecutionScope scope = expiringTimer(trigger, timer);\n\t\tscope.triggerEventId = JassGameEventsWar3.EVENT_GAME_TIMER_EXPIRED;\n\t\treturn scope;\n\t}\n\n"+old,1))
+          p=Path('core/src/com/etheller/warsmash/viewer5/handlers/w3x/simulation/timers/CTimerNativeEvent.java')
+          s=p.read_text()
+          old='import com.etheller.interpreter.ast.scope.TriggerExecutionScope;'
+          assert s.count(old)==1
+          s=s.replace(old,'import com.etheller.warsmash.parsers.jass.scope.CommonTriggerExecutionScope;',1)
+          old='final TriggerExecutionScope triggerScope = new TriggerExecutionScope(this.trigger);'
+          assert s.count(old)==1
+          p.write_text(s.replace(old,'final CommonTriggerExecutionScope triggerScope = CommonTriggerExecutionScope.timerEventScope(this.trigger, this);',1))
+          p=Path('core/src/com/etheller/warsmash/viewer5/handlers/w3x/simulation/timers/CTimerJass.java')
+          s=p.read_text()
+          old='CommonTriggerExecutionScope.expiringTimer(trigger, this)'
+          assert s.count(old)==1
+          p.write_text(s.replace(old,'CommonTriggerExecutionScope.timerEventScope(trigger, this)',1))
+          p=Path('desktop/src/com/etheller/warsmash/desktop/GenTimerEventSelfTest.java')
+          assert not p.exists()
+          p.write_text("package com.etheller.warsmash.desktop;\nimport com.etheller.interpreter.ast.scope.GlobalScope;\nimport com.etheller.interpreter.ast.scope.trigger.Trigger;\nimport com.etheller.warsmash.parsers.jass.scope.CommonTriggerExecutionScope;\nimport com.etheller.warsmash.viewer5.handlers.w3x.simulation.timers.CTimerNativeEvent;\nimport com.etheller.warsmash.viewer5.handlers.w3x.simulation.timers.CTimerJass;\nimport com.etheller.warsmash.viewer5.handlers.w3x.simulation.trigger.JassGameEventsWar3;\npublic final class GenTimerEventSelfTest {\n    private static void require(boolean value, String message) {\n        if (!value) throw new AssertionError(message);\n    }\n    public static void run() {\n        GlobalScope global = new GlobalScope();\n        Trigger trigger = new Trigger();\n        CTimerNativeEvent timer = new CTimerNativeEvent(global, trigger);\n        boolean[] evaluated = {false};\n        boolean[] executed = {false};\n        trigger.addCondition((g, scope) -> {\n            require(scope instanceof CommonTriggerExecutionScope, \"timer condition must have common scope\");\n            CommonTriggerExecutionScope event = (CommonTriggerExecutionScope) scope;\n            require(event.getTriggerEventId() == JassGameEventsWar3.EVENT_GAME_TIMER_EXPIRED, \"wrong timer event id\");\n            require(event.getTriggeringTrigger() == trigger, \"wrong triggering trigger\");\n            require(event.getExpiringTimer() == timer, \"wrong expiring timer\");\n            evaluated[0] = true;\n            return true;\n        });\n        trigger.addAction((args, g, scope) -> {\n            require(scope instanceof CommonTriggerExecutionScope, \"timer action must have common scope\");\n            require(((CommonTriggerExecutionScope) scope).getTriggerEventId() == JassGameEventsWar3.EVENT_GAME_TIMER_EXPIRED, \"action event id lost\");\n            executed[0] = true;\n            return null;\n        });\n        timer.onFire(null);\n        require(evaluated[0] && executed[0], \"timer trigger did not dispatch\");\n        CTimerJass explicitTimer = new CTimerJass(12345);\n        CommonTriggerExecutionScope explicit = CommonTriggerExecutionScope.timerEventScope(trigger, explicitTimer);\n        require(explicit.getExpiringTimer() == explicitTimer && explicit.getTriggerEventId() == JassGameEventsWar3.EVENT_GAME_TIMER_EXPIRED, \"registered expiration event lost context\");\n        require(CommonTriggerExecutionScope.expiringTimer(null, explicitTimer).getTriggerEventId() == null, \"standalone callback must not invent trigger event\");\n        System.out.println(\"GEN_TIMER_EVENT_SELF_TEST PASS\");\n    }\n}\n")
+          p=Path('desktop/src/com/etheller/warsmash/desktop/GenSlkSelfTest.java')
+          s=p.read_text()
+          old='GenPlayerHandleSelfTest.run();'
+          assert s.count(old)==1
+          p.write_text(s.replace(old,old+'\n        GenTimerEventSelfTest.run();',1))
           p=Path('desktop/build.gradle')
           with p.open('a') as f: f.write("\n\ntask genSlkSelfTest(type: JavaExec, dependsOn: classes) {\n    mainClass = 'com.etheller.warsmash.desktop.GenSlkSelfTest'\n    classpath = sourceSets.main.runtimeClasspath\n}\n")
           PY
