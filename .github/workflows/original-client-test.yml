@@ -652,6 +652,21 @@ jobs:
           old='GenHashtableSelfTest.run();'
           assert s.count(old)==1
           p.write_text(s.replace(old,old+'\n        com.etheller.warsmash.parsers.jass.GenItemPlayerSelfTest.run();',1))
+          # Player handles must implement the same contract as other JASS agents.
+          p=Path('core/src/com/etheller/warsmash/viewer5/handlers/w3x/simulation/config/CBasePlayer.java')
+          s=p.read_text()
+          old='public abstract class CBasePlayer implements CPlayerJass {'
+          assert s.count(old)==1
+          new='public abstract class CBasePlayer implements CPlayerJass, com.etheller.interpreter.ast.util.CHandle {\n\t@Override\n\tpublic int getHandleId() {\n\t\treturn 0x100000 + this.id;\n\t}\n'
+          p.write_text(s.replace(old,new,1))
+          p=Path('desktop/src/com/etheller/warsmash/desktop/GenPlayerHandleSelfTest.java')
+          assert not p.exists()
+          p.write_text("package com.etheller.warsmash.desktop;\nimport com.etheller.interpreter.ast.util.CHandle;\nimport com.etheller.warsmash.viewer5.handlers.w3x.simulation.players.CPlayer;\nimport com.etheller.warsmash.viewer5.handlers.w3x.simulation.players.CPlayerJass;\nimport com.etheller.warsmash.viewer5.handlers.w3x.simulation.HandleIdAllocator;\npublic final class GenPlayerHandleSelfTest {\n    public static void run() {\n        CPlayerJass first = new CPlayer(null, null, new com.etheller.warsmash.viewer5.handlers.w3x.simulation.config.CBasePlayer(0) {\n            public com.etheller.interpreter.ast.scope.trigger.RemovableTriggerEvent addEvent(com.etheller.interpreter.ast.scope.GlobalScope g, com.etheller.interpreter.ast.scope.trigger.Trigger t, com.etheller.warsmash.viewer5.handlers.w3x.simulation.trigger.JassGameEventsWar3 e) { throw new UnsupportedOperationException(); }\n            public void removeEvent(com.etheller.warsmash.viewer5.handlers.w3x.simulation.players.CPlayerEvent e) { throw new UnsupportedOperationException(); }\n        }, null);\n        CHandle handle = (CHandle) first;\n        if (handle.getHandleId() != 0x100000 || handle.getHandleId() == new HandleIdAllocator().createId())\n            throw new AssertionError(\"Player(0) must have a stable nonzero handle separate from dynamic IDs\");\n        System.out.println(\"GEN_PLAYER_HANDLE_SELF_TEST PASS\");\n    }\n}\n")
+          p=Path('desktop/src/com/etheller/warsmash/desktop/GenSlkSelfTest.java')
+          s=p.read_text()
+          old='com.etheller.warsmash.parsers.jass.GenItemPlayerSelfTest.run();'
+          assert s.count(old)==1
+          p.write_text(s.replace(old,old+'\n        GenPlayerHandleSelfTest.run();',1))
           p=Path('desktop/build.gradle')
           with p.open('a') as f: f.write("\n\ntask genSlkSelfTest(type: JavaExec, dependsOn: classes) {\n    mainClass = 'com.etheller.warsmash.desktop.GenSlkSelfTest'\n    classpath = sourceSets.main.runtimeClasspath\n}\n")
           PY
