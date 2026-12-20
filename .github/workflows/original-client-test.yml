@@ -797,9 +797,15 @@ jobs:
           p=Path('core/src/com/etheller/warsmash/WarsmashGdxMapScreen.java')
           s=p.read_text()
           old="\t\tthis.viewer.updateAndRender();"
-          new="\t\tthis.viewer.updateAndRender();\n\t\tif (Gdx.graphics.getFrameId() % 60 == 0) {\n\t\t\tSystem.out.println(\"GEN_NATIVE_FRAME fps=\" + Gdx.graphics.getFramesPerSecond());\n\t\t}"
+          new="\t\tthis.viewer.updateAndRender();\n\t\tif (Gdx.graphics.getFrameId() % 60 == 0) {\n\t\t\tSystem.out.println(\"GEN_NATIVE_FRAME fps=\" + Gdx.graphics.getFramesPerSecond() + \" tick=\" + this.viewer.simulation.getGameTurnTick());\n\t\t}"
           assert s.count(old)==1
-          p.write_text(s.replace(old,new,1))
+          s=s.replace(old,new,1)
+          old='\tpublic boolean keyTyped(final char character) {'
+          assert s.count(old)==1
+          s=s.replace(old,old+'\n\t\tif (Boolean.getBoolean("gen.native.probe")) System.out.println("GEN_MODE_INPUT char=" + (int) character + " tick=" + this.viewer.simulation.getGameTurnTick());',1)
+          old='\tpublic boolean keyDown(final int keycode) {'
+          assert s.count(old)==1
+          p.write_text(s.replace(old,old+'\n\t\tif (Boolean.getBoolean("gen.native.probe") && keycode == Input.Keys.ENTER) System.out.println("GEN_MODE_INPUT enter tick=" + this.viewer.simulation.getGameTurnTick());',1))
           PY
           ./gradlew --no-daemon :desktop:genSlkSelfTest 2>&1 | tee "$NATIVE_OUT/compile.log"
           export JAVA_TOOL_OPTIONS="-Dgen.native.probe=true"
@@ -863,7 +869,17 @@ jobs:
           done
           capture "$NATIVE_OUT/diagnostic-screen.png" || true
           test "$ready" = 1 || { tail -n 100 "$NATIVE_OUT/engine.log"; exit 1; }
-          sleep 5
+          # Input the combined original mode via the actual keyboard before selecting a tavern.
+          # Capture the observed response; do not synthesize JASS mode activation.
+          sim_tick() { awk '/GEN_NATIVE_FRAME fps=/ {for(i=1;i<=NF;i++) if($i ~ /^tick=[0-9]+$/) {sub(/^tick=/,"",$i); t=$i}} END{print t+0}' "$NATIVE_OUT/engine.log"; }
+          echo "attempt=-apso tick=$(sim_tick)" > "$NATIVE_OUT/mode-attempt.txt"
+          capture "$NATIVE_OUT/mode-before-input.png"
+          xdotool key Return
+          sleep 0.3
+          xdotool key --delay 100 minus a p s o
+          xdotool key Return
+          sleep 2
+          capture "$NATIVE_OUT/mode-after-input.png"
           if grep -Ei 'Fatal Error|Exception in thread|game JASS scope crashed|Native .+ crashed|Unable to spawn jass thread for function name: main|BUILD FAILED' "$NATIVE_OUT/engine.log"; then exit 1; fi
           capture "$NATIVE_OUT/map-screen-candidate.png"
           # Click a visible tavern before moving the camera. Preserve actual selection evidence.
@@ -874,6 +890,32 @@ jobs:
           grep "GEN_TAVERN_" "$NATIVE_OUT/engine.log" > "$NATIVE_OUT/tavern-data.txt"
           grep -q "GEN_TAVERN_DATA after_w3u n008" "$NATIVE_OUT/tavern-data.txt"
           grep -q "GEN_TAVERN_UI " "$NATIVE_OUT/tavern-data.txt"
+          # Observe the real simulation clock (20 ticks/sec), keeping the camera on the taverns.
+          # Earlier checkpoints already elapsed are reported explicitly, never backdated.
+          deadline=$((SECONDS+600))
+          for target in 10 30 60 120; do
+            want=$((target*20))
+            at=$(sim_tick)
+            if (( at > want )); then
+              echo "target_seconds=$target already_elapsed tick=$at" | tee -a "$NATIVE_OUT/tavern-timeline.txt"
+              continue
+            fi
+            while (( at < want )); do
+              if ! kill -0 "$pid" 2>/dev/null || (( SECONDS >= deadline )); then
+                echo "target_seconds=$target NOT_REACHED tick=$at" | tee -a "$NATIVE_OUT/tavern-timeline.txt"
+                exit 1
+              fi
+              sleep 1
+              at=$(sim_tick)
+            done
+            xdotool mousemove 380 520 click 1
+            sleep 1
+            capture "$NATIVE_OUT/tavern-$target.png"
+            echo "target_seconds=$target observed_tick=$(sim_tick)" | tee -a "$NATIVE_OUT/tavern-timeline.txt"
+          done
+          grep -E 'GEN_MODE_INPUT|TriggerRegisterPlayerChatEvent|AddUnitToStock|RemoveUnitFromStock|DisplayTimedTextToPlayer:.*[Mm]ode' "$NATIVE_OUT/engine.log" >> "$NATIVE_OUT/mode-attempt.txt" || true
+          grep "GEN_TAVERN_" "$NATIVE_OUT/engine.log" > "$NATIVE_OUT/tavern-data.txt"
+          grep "GEN_NATIVE_SELECTION" "$NATIVE_OUT/engine.log" > "$NATIVE_OUT/selection.txt" || true
           ffmpeg -y -loglevel error -f x11grab -framerate 8 -video_size 1280x800 -i "$DISPLAY" -t 10 -vf 'scale=960:-1' -threads 1 "$NATIVE_OUT/map-screen-candidate.gif" &
           recording=$!
           sleep 2
