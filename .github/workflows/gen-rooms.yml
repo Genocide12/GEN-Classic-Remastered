@@ -12,6 +12,7 @@ jobs:
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
+      - run: node tools/rooms/roomtest.cjs
       - name: Test ten browser contexts with isolated signaling
         run: |
           set -eu
@@ -32,7 +33,7 @@ jobs:
               const p=await b.newPage({viewport:{width:1360,height:768}});
               p.on('pageerror',e=>{errors.push(e.message);console.log(e.message)});
               await p.route('https://cdn.jsdelivr.net/**',r=>r.fulfill({contentType:'text/javascript',body:fs.readFileSync('node_modules/peerjs/dist/peerjs.min.js','utf8')+";window.Peer=class extends window.Peer{constructor(id,o){super(id,{...o,host:'127.0.0.1',port:9000,path:'/',secure:false,config:{iceServers:[]}})}};"}));
-              await p.goto(url);await p.fill('#nick','Player '+i);await p.click('#connect');return p
+              await p.goto(url);await p.fill('#nick','Player '+i);if(i===1)await p.selectOption('#transport','peer');await p.click('#connect');return p
             }
             const h=await open(1,origin);players.push(h);
             await h.waitForSelector('.seat.me',{timeout:14000});
