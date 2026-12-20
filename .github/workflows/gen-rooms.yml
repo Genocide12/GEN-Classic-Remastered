@@ -1,0 +1,61 @@
+name: Browser room controls and WebRTC
+on:
+  push:
+    branches: [feat/warsmash-integration]
+    paths: ['web/rooms/**', '.github/workflows/gen-rooms.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  rooms:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test ten browser contexts with isolated signaling
+        run: |
+          set -eu
+          mkdir -p evidence
+          cp web/rooms/index.html "$RUNNER_TEMP/"
+          cd "$RUNNER_TEMP"
+          npm install --ignore-scripts --no-fund --no-audit peer@1.0.2 peerjs@1.5.5 playwright-core@1.52.0
+          cat > test.cjs <<'JS'
+          const {chromium}=require("playwright-core"),fs=require('fs'),assert=require('node:assert/strict');
+          const origin='http://127.0.0.1:8123',out=process.env.GITHUB_WORKSPACE+'/evidence/';
+          require('peer').PeerServer({port:9000,host:'127.0.0.1',path:'/'});
+          const html=fs.readFileSync('index.html','utf8');
+          require('http').createServer((req,res)=>{res.setHeader('Content-Type','text/html; charset=utf-8');res.end(html)}).listen(8123,'127.0.0.1');
+          (async()=>{
+            const b=await chromium.launch({channel:'chrome',headless:true,args:['--disable-dev-shm-usage','--disable-background-timer-throttling']});
+            const errors=[],players=[];
+            async function open(i,url){
+              const p=await b.newPage({viewport:{width:1360,height:768}});
+              p.on('pageerror',e=>{errors.push(e.message);console.log(e.message)});
+              await p.route('https://cdn.jsdelivr.net/**',r=>r.fulfill({contentType:'text/javascript',body:fs.readFileSync('node_modules/peerjs/dist/peerjs.min.js','utf8')+";window.Peer=class extends window.Peer{constructor(id,o){super(id,{...o,host:'127.0.0.1',port:9000,path:'/',secure:false,config:{iceServers:[]}})}};"}));
+              await p.goto(url);await p.fill('#nick','Player '+i);await p.click('#connect');return p
+            }
+            const h=await open(1,origin);players.push(h);
+            await h.waitForSelector('.seat.me',{timeout:14000});
+            await h.click('#share');const url=await h.inputValue('#invite');assert(url.includes('#r='));
+            for(let i=2;i<=10;i++){let p=await open(i,url);players.push(p);await p.waitForSelector('.seat.me',{timeout:15000});console.log('connected',i)}
+            await Promise.all(players.map(async p=>{await p.click('#ready');await p.locator('#count').filter({hasText:'Все готовы'}).waitFor({timeout:15000})}));
+            const extra=await open(11,url);await extra.locator('#note').filter({hasText:'заполнена'}).waitFor({timeout:12000});
+            console.log('PASS 5v5 full, player 11 rejected');
+            await players[2].locator('#quick button').first().click();await h.locator('#messages p').first().waitFor();
+            await h.bringToFront();await h.screenshot({path:out+'room.png'});
+            await h.click('#options');await h.locator('.key').first().click();await h.keyboard.press('z');await h.fill('#camera','1650');await h.click('#save');await h.click('#options');
+            assert.equal(await h.inputValue('#camera'),'1650');await h.locator('#close').focus();await h.keyboard.press('z');
+            assert((await h.innerText('#feedback')).includes('слот 1'));await h.screenshot({path:out+'controls.png'});
+            await h.click('#close');await players[9].close();
+            await h.locator('#count').filter({hasText:'9 / 10'}).waitFor({timeout:15000});
+            await h.reload();await h.click('#options');assert.equal(await h.inputValue('#camera'),'1650');assert((await h.locator('.key').first().innerText()).includes('Z'));
+            assert.deepEqual(errors,[]);console.log('PASS chat, settings persisted, disconnect');await b.close();process.exit(0)
+          })().catch(e=>{console.error(e);process.exit(1)});
+          JS
+          node test.cjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gen-rooms-browser
+          path: evidence/
+          retention-days: 2
