@@ -694,6 +694,41 @@ jobs:
           old='GenPlayerHandleSelfTest.run();'
           assert s.count(old)==1
           p.write_text(s.replace(old,old+'\n        GenTimerEventSelfTest.run();',1))
+          # Implement inventory size and hashtable cleanup used by original DotA scripts.
+          p=Path('core/src/com/etheller/warsmash/viewer5/handlers/w3x/simulation/util/CHashtable.java')
+          s=p.read_text()
+          old='    public Object load(final Integer parentKey, final Integer childKey, final JassType expectedType) {'
+          assert s.count(old)==1
+          p.write_text(s.replace(old,"    public void flushChild(final int parentKey) { parentKeyToChildTable.remove(parentKey); }\n    public void flushParent() { parentKeyToChildTable.clear(); }\n\n"+old,1))
+          p=Path('core/src/com/etheller/warsmash/parsers/jass/Jass2.java')
+          s=p.read_text()
+          assert 'createNative("UnitInventorySize",' not in s and 'createNative("FlushChildHashtable",' not in s and 'createNative("FlushParentHashtable",' not in s
+          old='public class Jass2 {\n'
+          assert s.count(old)==1
+          s=s.replace(old,old+"\tstatic int getInventoryCapacity(final CAbilityInventory inventory) {\n\t\treturn inventory == null ? 0 : inventory.getItemCapacity();\n\t}\n",1)
+          old='jassProgramVisitor.getJassNativeManager().createNative("UnitItemInSlot",'
+          assert s.count(old)==1
+          s=s.replace(old,"jassProgramVisitor.getJassNativeManager().createNative(\"UnitInventorySize\",\n                    (arguments, globalScope, triggerScope) -> {\n                        final CUnit unit = arguments.get(0).visit(ObjectJassValueVisitor.getInstance());\n                        return IntegerJassValue.of(getInventoryCapacity(unit == null ? null : unit.getInventoryData()));\n                    });\n            "+old,1)
+          old='jassProgramVisitor.getJassNativeManager().createNative("GetExpiredTimer",'
+          assert s.count(old)>=1
+          pos=s.index('public static final class CommonEnvironment') if 'public static final class CommonEnvironment' in s else s.index('class CommonEnvironment')
+          idx=s.index(old,pos)
+          s=s[:idx]+"jassProgramVisitor.getJassNativeManager().createNative(\"FlushChildHashtable\",\n                    (arguments, globalScope, triggerScope) -> {\n                        final CHashtable table = nullable(arguments, 0, ObjectJassValueVisitor.getInstance());\n                        final int parent = arguments.get(1).visit(IntegerJassValueVisitor.getInstance());\n                        if (table != null) table.flushChild(parent);\n                        return null;\n                    });\n            jassProgramVisitor.getJassNativeManager().createNative(\"FlushParentHashtable\",\n                    (arguments, globalScope, triggerScope) -> {\n                        final CHashtable table = nullable(arguments, 0, ObjectJassValueVisitor.getInstance());\n                        if (table != null) table.flushParent();\n                        return null;\n                    });\n            "+s[idx:]
+          p.write_text(s)
+          p=Path('desktop/src/com/etheller/warsmash/parsers/jass/GenInventoryCleanupSelfTest.java')
+          assert not p.exists()
+          p.write_text("package com.etheller.warsmash.parsers.jass;\nimport com.etheller.interpreter.ast.value.*;\nimport com.etheller.warsmash.util.War3ID;\nimport com.etheller.warsmash.viewer5.handlers.w3x.simulation.abilities.inventory.CAbilityInventory;\nimport com.etheller.warsmash.viewer5.handlers.w3x.simulation.util.CHashtable;\npublic final class GenInventoryCleanupSelfTest {\n    private static void require(boolean value, String message) {\n        if (!value) throw new AssertionError(message);\n    }\n    public static void run() {\n        War3ID id = War3ID.fromString(\"AInv\");\n        CAbilityInventory inventory = new CAbilityInventory(1,id,id,true,true,true,false,6);\n        require(Jass2.getInventoryCapacity(inventory)==6,\"hero inventory capacity\");\n        require(Jass2.getInventoryCapacity(null)==0,\"unit without inventory\");\n        CHashtable table = new CHashtable();\n        table.save(1,2,IntegerJassValue.of(42));\n        table.save(1,2,BooleanJassValue.TRUE);\n        table.save(3,2,IntegerJassValue.of(99));\n        table.flushChild(1);\n        require(table.load(1,2,JassType.INTEGER)==null,\"child flush left integer\");\n        require(table.load(1,2,JassType.BOOLEAN)==null,\"child flush left boolean\");\n        require(table.load(3,2,JassType.INTEGER)!=null,\"child flush removed unrelated parent\");\n        table.flushParent();\n        require(table.load(3,2,JassType.INTEGER)==null,\"parent flush left data\");\n        System.out.println(\"GEN_INVENTORY_CLEANUP_SELF_TEST PASS\");\n    }\n}\n")
+          p=Path('desktop/src/com/etheller/warsmash/desktop/GenSlkSelfTest.java')
+          s=p.read_text()
+          old='GenTimerEventSelfTest.run();'
+          assert s.count(old)==1
+          p.write_text(s.replace(old,old+'\n        com.etheller.warsmash.parsers.jass.GenInventoryCleanupSelfTest.run();',1))
+          # Record the actual selection made through the desktop UI, not a synthetic hero.
+          p=Path('core/src/com/etheller/warsmash/viewer5/handlers/w3x/ui/MeleeUI.java')
+          s=p.read_text()
+          old='\t\tthis.selectedUnit = unit;'
+          assert s.count(old)==1
+          p.write_text(s.replace(old,old+"\n\t\tif (unit != null) System.out.println(\"GEN_NATIVE_SELECTION type=\" + unit.getSimulationUnit().getTypeId() + \" owner=\" + unit.getSimulationUnit().getPlayerIndex() + \" handle=\" + unit.getSimulationUnit().getHandleId());",1))
           p=Path('desktop/build.gradle')
           with p.open('a') as f: f.write("\n\ntask genSlkSelfTest(type: JavaExec, dependsOn: classes) {\n    mainClass = 'com.etheller.warsmash.desktop.GenSlkSelfTest'\n    classpath = sourceSets.main.runtimeClasspath\n}\n")
           PY
@@ -814,6 +849,11 @@ jobs:
           sleep 5
           if grep -Ei 'Fatal Error|Exception in thread|game JASS scope crashed|Native .+ crashed|Unable to spawn jass thread for function name: main|BUILD FAILED' "$NATIVE_OUT/engine.log"; then exit 1; fi
           capture "$NATIVE_OUT/map-screen-candidate.png"
+          # Click a visible tavern before moving the camera. Preserve actual selection evidence.
+          xdotool mousemove 380 520 click 1
+          sleep 2
+          capture "$NATIVE_OUT/tavern-selection-candidate.png"
+          grep "GEN_NATIVE_SELECTION" "$NATIVE_OUT/engine.log" > "$NATIVE_OUT/selection.txt" || true
           ffmpeg -y -loglevel error -f x11grab -framerate 8 -video_size 1280x800 -i "$DISPLAY" -t 10 -vf 'scale=960:-1' -threads 1 "$NATIVE_OUT/map-screen-candidate.gif" &
           recording=$!
           sleep 2
