@@ -162,7 +162,7 @@ function draw(){
  $('size').value=n;if(state)$('mode').value=state.mode;
  for(let k of ['size','mode','transport'])$(k).disabled=!!state||!!topic||pending;
  $('nick').disabled=$('connect').disabled=!!state||pending;$('connect').textContent=pending?'Подключение…':topic?'Войти в комнату':'Создать комнату';
- $('ready').disabled=$('post').disabled=$('share').disabled=!state;$('leave').disabled=!state&&!pending;$('ready').textContent=my?.ready?'Снять готовность':'Я готов';
+ $('ready').disabled=$('post').disabled=$('share').disabled=!state;$('leave').disabled=!state&&!pending;const caption=my?.ready?'Снять готовность':'Я готов';if($('ready').textContent!==caption)$('ready').textContent=caption;
  $('status').textContent=state?(host?'Создатель комнаты':'В комнате'):pending?'Подключение…':'Вне сети';
  for(const [side,key] of ['a','b'].entries()){
  $(key).replaceChildren();
@@ -193,7 +193,7 @@ function command(id,m){
  if(m.type==='chat'){
  const s=clean(m.text,180);if(!s)return;let text=p.nick+'  ·  '+s;append(text);broadcast({type:'chat',text});return}
  if(m.type==='map'&&typeof m.ok==='boolean'&&p.map!==m.ok)sync(state.players.map(x=>x===p?{...p,map:m.ok,ready:false}:x));
- if(m.type==='ready')sync(state.players.map(x=>x===p?{...p,ready:!p.ready}:x));
+ if(m.type==='ready'&&typeof m.value==='boolean'&&p.ready!==m.value)sync(state.players.map(x=>x===p?{...p,ready:m.value}:x));
  if(m.type==='move'&&Number.isInteger(m.pos)&&m.pos>=0&&m.pos<2*state.size&&!state.players.some(x=>x.pos===m.pos))
  sync(state.players.map(x=>x===p?{...p,pos:m.pos,ready:false}:x))
 }
@@ -224,11 +224,11 @@ function startRelay(){
 }
 addEventListener('pagehide',()=>{if(server&&secret)relay('leave')});
 
-const staticSite=location.hostname.endsWith('.github.io')||location.protocol==='file:';
+const staticSite=location.pathname.startsWith('/GEN-Classic-Remastered/')||location.hostname.endsWith('.github.io')||location.protocol==='file:';
 if(staticSite){transport.value='peer';transport.hidden=true;$('serverInfo').hidden=true}
 if(topic&&!staticSite)transport.value=location.hash.startsWith('#s=')?'server':'peer';
 function act(m){if(!state)return;if(server)return relay('act',m);if(host)command(me,m);else send(up,m)}
-$('size').onchange=draw;$('ready').onclick=()=>act({type:'ready'});
+$('size').onchange=draw;$('ready').onclick=()=>act({type:'ready',value:!state?.players.find(p=>p.id===me)?.ready});
 $('send').onsubmit=e=>{e.preventDefault();act({type:'chat',text:$('msg').value});$('msg').value='';$('msg').blur()};
 function stop(reason){
  clearInterval(pollTimer);secret='';server=false;const old=peer;peer=null;up=null;state=null;me=null;pending=false;host=false;clients.clear();clearTimeout(timeout);old?.destroy();$('invite').hidden=true;$('messages').replaceChildren();draw();log(reason)
@@ -291,6 +291,6 @@ async function connect(){
 $('connect').onclick=()=>transport.value==='server'?startRelay():connect();$('leave').onclick=()=>{if(server)relay('leave');if(topic)location.replace(location.pathname);stop('Вы вышли из комнаты')};
 $('share').onclick=async()=>{const link=location.href.split('#')[0]+(server?'#s=':'#r=')+room;$('invite').value=link;$('invite').hidden=false;$('invite').select();
  try{await navigator.clipboard.writeText(link);log('Ссылка для друзей · по клику на поле можно скопировать вручную')}catch{$('invite').hidden=false;$('invite').select();log('Скопируй выделенную ссылку')}}
-$('invite').onclick=()=>$('invite').select();$('invite').onblur=()=>setTimeout(()=>{$('invite').hidden=true},300);
+$('invite').onclick=()=>$('invite').select();
 draw();log(topic?'Введи ник и войди по приглашению.':'Укажи ник, размер команд и режим.')
 </script></body></html>

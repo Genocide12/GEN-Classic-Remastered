@@ -30,7 +30,7 @@ module.exports=function(req,res){
  player.chat=now;r.messages.push({n:++r.version,text:player.nick+' · '+cmd.text.trim().slice(0,180)});r.messages=r.messages.slice(-30)
  }
  if(cmd?.type==='map'&&typeof cmd.ok==='boolean'&&player.map!==cmd.ok){player.map=cmd.ok;player.ready=false;r.version++}
- if(cmd?.type==='ready'){player.ready=!player.ready;r.version++}
+ if(cmd?.type==='ready'){player.ready=typeof cmd.value==='boolean'?cmd.value:!player.ready;r.version++}
  if(cmd?.type==='move'&&Number.isInteger(cmd.pos)&&cmd.pos>=0&&cmd.pos<r.size*2&&![...r.players.values()].some(p=>p.pos===cmd.pos)){
  player.pos=cmd.pos;player.ready=false;r.version++
  }

@@ -39,7 +39,14 @@ jobs:
             await h.waitForSelector('.seat.me',{timeout:14000});
             await h.click('#share');const url=await h.inputValue('#invite');assert(url.includes('#r='));
             for(let i=2;i<=10;i++){let p=await open(i,url);players.push(p);await p.waitForSelector('.seat.me',{timeout:15000});console.log('connected',i)}
-            await Promise.all(players.map(async p=>{await p.click('#ready');await p.locator('#count').filter({hasText:'Все готовы'}).waitFor({timeout:15000})}));
+            await Promise.all(players.map(p=>p.locator('.seat strong').filter({hasText:'Player 10'}).waitFor()));
+            await Promise.all(players.map(p=>p.click('#ready')));
+            try {
+              await Promise.all(players.map(p=>p.locator('#count').filter({hasText:'Все готовы'}).waitFor({timeout:15000})));
+            } catch(e) {
+              for(const p of players)console.log(await p.innerText('.seat.me'),await p.innerText('#count'),await p.innerText('#note'));
+              throw e;
+            }
             const extra=await open(11,url);await extra.locator('#note').filter({hasText:'заполнена'}).waitFor({timeout:12000});
             console.log('PASS 5v5 full, player 11 rejected');
             await players[2].locator('#quick button').first().click();await h.locator('#messages p').first().waitFor();
