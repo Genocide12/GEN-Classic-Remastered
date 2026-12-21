@@ -2,7 +2,7 @@ name: Browser room controls and WebRTC
 on:
   push:
     branches: [feat/warsmash-integration]
-    paths: ['web/rooms/**', '.github/workflows/gen-rooms.yml']
+    paths: ['web/rooms/**','api/room.js','tools/rooms/**', '.github/workflows/gen-rooms.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -24,7 +24,7 @@ jobs:
           const {chromium}=require("playwright-core"),fs=require('fs'),assert=require('node:assert/strict');
           const origin='http://127.0.0.1:8123',out=process.env.GITHUB_WORKSPACE+'/evidence/';
           require('peer').PeerServer({port:9000,host:'127.0.0.1',path:'/'});
-          const html=fs.readFileSync('index.html','utf8');
+          const html=fs.readFileSync('index.html','utf8').replace(/s.integrity='[^']+';/,'');
           require('http').createServer((req,res)=>{res.setHeader('Content-Type','text/html; charset=utf-8');res.end(html)}).listen(8123,'127.0.0.1');
           (async()=>{
             const b=await chromium.launch({channel:'chrome',headless:true,args:['--disable-dev-shm-usage','--disable-background-timer-throttling']});
@@ -32,7 +32,7 @@ jobs:
             async function open(i,url){
               const p=await b.newPage({viewport:{width:1360,height:768}});
               p.on('pageerror',e=>{errors.push(e.message);console.log(e.message)});
-              await p.route('https://cdn.jsdelivr.net/**',r=>r.fulfill({contentType:'text/javascript',body:fs.readFileSync('node_modules/peerjs/dist/peerjs.min.js','utf8')+";window.Peer=class extends window.Peer{constructor(id,o){super(id,{...o,host:'127.0.0.1',port:9000,path:'/',secure:false,config:{iceServers:[]}})}};"}));
+              await p.route('https://cdn.jsdelivr.net/**',r=>r.fulfill({headers:{'Access-Control-Allow-Origin':'*'},contentType:'text/javascript',body:fs.readFileSync('node_modules/peerjs/dist/peerjs.min.js','utf8')+";window.Peer=class extends window.Peer{constructor(id,o){super(id,{...o,host:'127.0.0.1',port:9000,path:'/',secure:false,config:{iceServers:[]}})}};"}));
               await p.goto(url);await p.fill('#nick','Player '+i);if(i===1)await p.selectOption('#transport','peer');await p.click('#connect');return p
             }
             const h=await open(1,origin);players.push(h);

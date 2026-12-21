@@ -10,6 +10,9 @@ let ready=call(1,'poll').state.players
 assert.equal(ready.filter(p=>p.ready).length,count);assert.equal(new Set(ready.map(x=>x.pos)).size,count)
 call(2,'act',{type:'chat',text:'Hi'})
 assert.equal(call(1,'poll').messages[0].text,'GEN-2 · Hi')
+call(2,'act',{type:'map',ok:true})
+let second=call(1,'poll').state.players[1]
+assert.equal(second.map,true);assert.equal(second.ready,false)
 call(2,'leave');assert.equal(call(1,'poll').state.players.length,count-1)
 call(1,'leave');assert.equal(call(3,'poll').error,'missing')
 console.log('PASS',size+'v'+size,'full + ready + chat + leave + owner close')

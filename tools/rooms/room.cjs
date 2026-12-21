@@ -20,7 +20,7 @@ module.exports=function(req,res){
  if(list.length===r.size*2)return end(res,{error:'full'})
  if(typeof nick!=='string'||!nick.trim()||nick.length>20||list.some(p=>p.nick.toLowerCase()===nick.trim().toLowerCase()))return end(res,{error:'nick'})
  let pos=0;while(list.some(p=>p.pos===pos))pos=pos>=r.size?pos-r.size+1:pos+r.size
- player={id:++r.seq,nick:nick.trim(),pos,ready:false,seen:now}
+ player={id:++r.seq,nick:nick.trim(),pos,map:req.body.map===true,ready:false,seen:now}
  r.players.set(id,player);if(op==='create')r.owner=player;r.version++
  }
  if(!player)return end(res,{error:'missing'})
@@ -29,9 +29,10 @@ module.exports=function(req,res){
  if(cmd?.type==='chat'&&typeof cmd.text==='string'&&cmd.text.trim()&&(!player.chat||now-player.chat>300)){
  player.chat=now;r.messages.push({n:++r.version,text:player.nick+' · '+cmd.text.trim().slice(0,180)});r.messages=r.messages.slice(-30)
  }
+ if(cmd?.type==='map'&&typeof cmd.ok==='boolean'&&player.map!==cmd.ok){player.map=cmd.ok;player.ready=false;r.version++}
  if(cmd?.type==='ready'){player.ready=!player.ready;r.version++}
  if(cmd?.type==='move'&&Number.isInteger(cmd.pos)&&cmd.pos>=0&&cmd.pos<r.size*2&&![...r.players.values()].some(p=>p.pos===cmd.pos)){
  player.pos=cmd.pos;player.ready=false;r.version++
  }
- return end(res,{me:player.id,version:r.version,messages:r.messages,state:{size:r.size,mode:r.mode,players:[...r.players.values()].map(({id,nick,pos,ready})=>({id,nick,pos,ready}))}})
+ return end(res,{me:player.id,version:r.version,messages:r.messages,state:{size:r.size,mode:r.mode,players:[...r.players.values()].map(({id,nick,pos,ready,map})=>({id,nick,pos,ready,map}))}})
 }
